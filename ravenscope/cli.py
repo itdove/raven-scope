@@ -6,6 +6,7 @@ Examples
     raven-scope --simulate          # preview with the physics simulator
     raven-scope --backend ping      # universal gateway-jitter fallback
     raven-scope --calibrate 45      # longer baseline learning
+    raven-scope --only-connected    # ignore neighbour/virtual APs
     raven-scope --port 9000 --no-browser
 """
 
@@ -43,6 +44,11 @@ def main(argv=None) -> int:
     p.add_argument("--simulate", action="store_true",
                    help="run the built-in physics simulator (no radio needed)")
     p.add_argument("--iface", default=None, help="WiFi interface name override")
+    p.add_argument("--ignore-bssid", action="append", default=[],
+                   metavar="BSSID",
+                   help="skip this AP/BSSID (repeatable)")
+    p.add_argument("--only-connected", action="store_true",
+                   help="track only the AP the interface is associated with")
     p.add_argument("--ping-host", default=None,
                    help="host for the ping fallback (default: gateway)")
     p.add_argument("--allow-sudo", action="store_true",
@@ -66,7 +72,9 @@ def main(argv=None) -> int:
     try:
         backend = select_backend(kind=kind, iface=args.iface,
                                  allow_sudo=args.allow_sudo,
-                                 ping_host=args.ping_host)
+                                 ping_host=args.ping_host,
+                                 ignore_bssids=args.ignore_bssid,
+                                 only_connected=args.only_connected)
     except RuntimeError as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 2

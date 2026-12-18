@@ -27,9 +27,13 @@ class LinuxBackend(CaptureBackend):
     description = "Linux nmcli/iw RSSI"
     quantity = "rssi"
 
-    def __init__(self, iface: Optional[str] = None):
+    def __init__(self, iface: Optional[str] = None,
+                 ignore_bssids: Optional[list] = None,
+                 only_connected: bool = False):
         self.iface = iface
         self._mode = None  # "nmcli" | "iw"
+        self.ignore_bssids = {b.upper() for b in (ignore_bssids or ())}
+        self.only_connected = only_connected
 
     def available(self) -> bool:
         if shutil.which("nmcli"):
@@ -70,10 +74,15 @@ class LinuxBackend(CaptureBackend):
         for line in txt.splitlines():
             # BSSID contains escaped colons; nmcli -e no leaves them raw, so
             # split carefully: first 3 fields are IN-USE, SIGNAL, SSID.
-            m = re.match(r"^(\*?):(\d+):(.*):([0-9A-Fa-f:]{17})$", line)
+            m = re.match(r"^\s*(\*?):(\d+):(.*):([0-9A-Fa-f:]{17})\s*$", line)
             if not m:
                 continue
             in_use, sig, ssid, bssid = m.groups()
+            bssid = bssid.upper()
+            if bssid in self.ignore_bssids:
+                continue
+            if self.only_connected and in_use != "*":
+                continue
             try:
                 pct = float(sig)
             except ValueError:
@@ -96,6 +105,8 @@ class LinuxBackend(CaptureBackend):
         if not m:
             return None
         bssid = b.group(1) if b else "connected"
+        if bssid.upper() in self.ignore_bssids:
+            return None
         s = Sample(ts=time.time(), primary=bssid, unit="dBm")
         s.links[bssid] = float(m.group(1))
         if sm:

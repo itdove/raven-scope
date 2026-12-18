@@ -19,10 +19,13 @@ __all__ = [
 ]
 
 
-def _native_backend(iface: Optional[str], allow_sudo: bool) -> Optional[CaptureBackend]:
+def _native_backend(iface: Optional[str], allow_sudo: bool,
+                    ignore_bssids=None, only_connected: bool = False
+                    ) -> Optional[CaptureBackend]:
     plat = sys.platform
     if plat.startswith("linux"):
-        b = LinuxBackend(iface=iface)
+        b = LinuxBackend(iface=iface, ignore_bssids=ignore_bssids,
+                         only_connected=only_connected)
     elif plat == "darwin":
         b = MacOSBackend(iface=iface, allow_sudo=allow_sudo)
     elif plat == "win32":
@@ -33,7 +36,8 @@ def _native_backend(iface: Optional[str], allow_sudo: bool) -> Optional[CaptureB
 
 
 def select_backend(kind: str = "auto", iface: Optional[str] = None,
-                   allow_sudo: bool = False, ping_host: Optional[str] = None
+                   allow_sudo: bool = False, ping_host: Optional[str] = None,
+                   ignore_bssids=None, only_connected: bool = False
                    ) -> CaptureBackend:
     """Pick a capture backend.
 
@@ -50,15 +54,20 @@ def select_backend(kind: str = "auto", iface: Optional[str] = None,
             raise RuntimeError("ping backend unavailable: no default gateway")
         return b
     if kind in ("linux", "macos", "windows"):
-        cls = {"linux": LinuxBackend, "macos": MacOSBackend,
-               "windows": WindowsBackend}[kind]
-        b = cls(iface=iface) if kind != "windows" else cls()
+        if kind == "linux":
+            b = LinuxBackend(iface=iface, ignore_bssids=ignore_bssids,
+                             only_connected=only_connected)
+        elif kind == "macos":
+            b = MacOSBackend(iface=iface, allow_sudo=allow_sudo)
+        else:
+            b = WindowsBackend()
         if not b.available():
             raise RuntimeError(f"{kind} backend unavailable on this machine")
         return b
 
     # auto
-    native = _native_backend(iface, allow_sudo)
+    native = _native_backend(iface, allow_sudo, ignore_bssids,
+                             only_connected)
     if native is not None:
         return native
     ping = PingBackend(host=ping_host)
