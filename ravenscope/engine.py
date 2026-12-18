@@ -82,6 +82,10 @@ class SensingEngine:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=2.0)
+        try:
+            self.backend.close()
+        except Exception:
+            pass
 
     def add_listener(self, fn: Callable[[dict], None]) -> None:
         with self._lock:
@@ -116,6 +120,7 @@ class SensingEngine:
             if not calibrating and not calib_done:
                 for p in self.procs.values():
                     p.finalize_calibration()
+                self.room.since = time.time()
                 calib_done = True
 
             # pace the loop
@@ -124,10 +129,12 @@ class SensingEngine:
 
     def _process(self, sample, calibrating: bool) -> None:
         for bssid, rssi in sample.links.items():
+            ssid = sample.ssids.get(bssid, "")
             if bssid not in self.procs:
-                self.procs[bssid] = LinkProcessor(
-                    bssid, ssid=sample.ssids.get(bssid, ""))
+                self.procs[bssid] = LinkProcessor(bssid, ssid=ssid)
                 self.order.append(bssid)
+            elif ssid and not self.procs[bssid].stats.ssid:
+                self.procs[bssid].stats.ssid = ssid
             self.procs[bssid].push(rssi, calibrating)
 
         link_stats = {b: p.stats for b, p in self.procs.items()}
@@ -135,8 +142,12 @@ class SensingEngine:
         sec_e = sector_energies(link_stats, self.order, sectors=3)
         sec_idx, sec_conf = dominant_sector(sec_e)
 
-        z, is_anom = self.anomaly.push(fused)
-        state, transition = self.room.update(fused, now=sample.ts)
+        if calibrating:
+            z, is_anom = 0.0, False
+            state, transition = self.room.state, None
+        else:
+            z, is_anom = self.anomaly.push(fused)
+            state, transition = self.room.update(fused, now=sample.ts)
 
         # build link view sorted by signal strength
         links_view = []

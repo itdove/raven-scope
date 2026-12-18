@@ -31,13 +31,31 @@ CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
 
 
 class Store:
-    def __init__(self, path: str = "ravenscope.db"):
+    def __init__(self, path: str = "ravenscope.db", retention_days: float = 30.0):
         self.path = path
+        self.retention_days = retention_days
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
         self._last_sample_write = 0.0
+        self._last_prune = 0.0
+        self.prune()
+
+    def prune(self, now: Optional[float] = None) -> None:
+        """Delete samples and events older than `retention_days`."""
+        if self.retention_days <= 0:
+            return
+        now = time.time() if now is None else now
+        cutoff = now - self.retention_days * 86400.0
+        self._last_prune = now
+        with self._lock:
+            try:
+                self._conn.execute("DELETE FROM samples WHERE ts < ?", (cutoff,))
+                self._conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
+                self._conn.commit()
+            except sqlite3.Error:
+                pass
 
     def log_sample(self, ts: float, energy: float, state: str, n_links: int,
                    z: float = 0.0, min_interval: float = 1.0) -> None:
@@ -45,6 +63,8 @@ class Store:
         if ts - self._last_sample_write < min_interval:
             return
         self._last_sample_write = ts
+        if self.retention_days > 0 and ts - self._last_prune >= 3600.0:
+            self.prune(now=ts)
         with self._lock:
             try:
                 self._conn.execute(

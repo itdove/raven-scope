@@ -131,7 +131,7 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
   font-family:var(--mono); font-size:11px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.06)}
 .ev .t{color:var(--faint)}
 .ev .k{font-weight:600; letter-spacing:.5px}
-.ev.anomaly .k{color:var(--crit)} .ev.state .k{color:var(--blue)}
+.ev.anomaly .k{color:var(--crit)} .ev.state .k,.ev.transition .k{color:var(--blue)}
 .ev .d{color:var(--dim)}
 
 /* ---------- occupancy heatmap ---------- */
@@ -343,7 +343,7 @@ function loop(){ drawWaterfall(); drawRadar(); requestAnimationFrame(loop); }
 requestAnimationFrame(loop);
 
 /* ---------- helpers ---------- */
-function esc(s){return (s||'').replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));}
+function esc(s){return String(s||'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]));}
 function fmtDwell(s){ s=Math.round(s); if(s<60)return s+'s';
   const m=Math.floor(s/60); if(m<60)return m+'m '+(s%60)+'s'; return Math.floor(m/60)+'h '+(m%60)+'m'; }
 function linkName(lk){
@@ -393,19 +393,24 @@ function applySnap(d){
     el.querySelector('.v').textContent = dirOK ? (secs[i]||0).toFixed(2) : '—'; }
 
   const wrap=$('#links'); wrap.innerHTML='';
+  const unitLbl = esc(d.unit || 'dBm');
   (d.links||[]).forEach(lk=>{ const row=document.createElement('div');
     row.className='link'+(lk.reliable?'':' dead');
     row.innerHTML=`<div class="nm">${linkName(lk)}</div>
       <div class="spark"><i style="width:${Math.min(100,(lk.energy||0)*100)}%"></i></div>
-      <div class="rssi">${lk.rssi} dBm</div>`;
+      <div class="rssi">${lk.rssi} ${unitLbl}</div>`;
     wrap.appendChild(row); });
 
   if(d.ruview_note) $('#ruview-note').textContent=d.ruview_note;
 }
 
 /* ---------- events ---------- */
-function addEvent(ev){
-  if(ev._event==='anomaly') anomFlash=1.0;
+const seenEvents = new Set();
+function addEvent(ev, flash=true){
+  const key = `${ev._event}:${Number(ev.ts||0).toFixed(3)}:${ev.detail||''}`;
+  if(seenEvents.has(key)) return;
+  seenEvents.add(key);
+  if(flash && ev._event==='anomaly') anomFlash=1.0;
   const box=$('#events'); const row=document.createElement('div');
   row.className='ev '+ev._event;
   const t=new Date(ev.ts*1000).toLocaleTimeString();
@@ -422,11 +427,13 @@ function renderHeat(occ){
     if(v>0.05 && !reduce) c.style.boxShadow=`0 0 ${6*v}px rgba(47,227,207,${0.5*v})`;
     c.title=`${i}:00 — ${(occ[i]||0).toFixed(2)}`; box.appendChild(c); }
 }
-async function loadHistory(){
+async function loadHistory(initial=false){
   try{ const r=await fetch('/api/history'); const j=await r.json();
     if(j.occupancy) renderHeat(j.occupancy);
-    (j.events||[]).slice().reverse().forEach(e=>addEvent({_event:e.kind,detail:e.detail,ts:e.ts}));
-    (j.samples||[]).slice(-N).forEach(s=>{ buf[head]=s.energy; zbuf[head]=s.z||0; head=(head+1)%N; });
+    if(initial){
+      (j.events||[]).slice().reverse().forEach(e=>addEvent({_event:e.kind,detail:e.detail,ts:e.ts}, false));
+      (j.samples||[]).slice(-N).forEach(s=>{ buf[head]=s.energy; zbuf[head]=s.z||0; head=(head+1)%N; });
+    }
   }catch(e){}
 }
 
@@ -434,11 +441,11 @@ async function loadHistory(){
 function connect(){
   const es=new EventSource('/api/stream');
   es.addEventListener('state', e=>applySnap(JSON.parse(e.data)));
-  es.addEventListener('event', e=>addEvent(JSON.parse(e.data)));
-  es.onerror=()=>{ $('#led').classList.add('off'); };
+  es.addEventListener('event', e=>addEvent(JSON.parse(e.data), true));
+  es.onerror=()=>{ $('#led').classList.add('off'); $('#live-txt').textContent='offline'; };
 }
 renderHeat(new Array(24).fill(0));
-loadHistory(); connect(); setInterval(loadHistory, 30000);
+loadHistory(true).finally(()=>{ connect(); setInterval(()=>loadHistory(false), 30000); });
 </script>
 </body>
 </html>

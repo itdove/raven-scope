@@ -118,6 +118,14 @@ class LinkProcessor:
             self._init = True
         else:
             a = self.baseline_alpha
+            # Post-calibration, slow down baseline adaptation during strong
+            # perturbations so sustained motion or stationary presence isn't
+            # absorbed into the "still room" baseline within ~20s, while still
+            # tracking permanent environmental shifts (e.g. a closed door).
+            if not calibrating:
+                floor_est = max(self.noise_floor, 0.3)
+                if abs(clean - s.baseline) > 2.0 * floor_est:
+                    a *= 0.1
             s.baseline = (1 - a) * s.baseline + a * clean
 
         residual = clean - s.baseline

@@ -1,0 +1,27 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Local RavenScope SQLite database
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.pytest_cache/
+.coverage

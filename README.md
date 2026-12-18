@@ -2,7 +2,7 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="docs/social-card-light.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/social-card.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/social-card-dark.png">
     <img src="docs/social-card-dark.png" alt="RavenScope — WiFi motion radar" width="100%">
   </picture>
@@ -74,14 +74,21 @@ python3 -m ravenscope
 # Preview with the built-in physics simulator (no radio needed)
 python3 -m ravenscope --simulate
 
-# Headless / server box: don't open a browser, just serve
-python3 -m ravenscope --headless --host 0.0.0.0 --port 8731
+# Server box: don't open a browser, just serve the dashboard
+python3 -m ravenscope --no-browser --host 0.0.0.0 --port 8731
+
+# Terminal-only mode: no web server, print live state bar in the terminal
+python3 -m ravenscope --headless
 
 # Pick a backend explicitly
 python3 -m ravenscope --backend linux       # nmcli / iw       (best multi-AP)
-python3 -m ravenscope --backend windows      # netsh wlan       (good multi-AP)
-python3 -m ravenscope --backend macos        # airport / wdutil / system_profiler
-python3 -m ravenscope --backend ping         # universal fallback (gateway RTT jitter)
+python3 -m ravenscope --backend windows     # wlanapi.dll / netsh (live dBm + scan)
+python3 -m ravenscope --backend macos       # airport / wdutil / system_profiler
+python3 -m ravenscope --backend ping        # universal fallback (gateway RTT jitter)
+
+# Filter noisy neighbour or virtual APs
+python3 -m ravenscope --only-connected
+python3 -m ravenscope --ignore-bssid AA:BB:CC:DD:EE:FF
 
 # Longer baseline calibration (default 30s)
 python3 -m ravenscope --calibrate 45
@@ -116,7 +123,7 @@ Every neighboring router or repeater is treated as a free radar illuminator: the
 ### Per-OS notes
 
 - **Linux** — `nmcli` for multi-AP scans, falls back to `iw`. Best multi-AP support.
-- **Windows** — `netsh wlan show interfaces` plus `show networks mode=bssid`. Good multi-AP support.
+- **Windows** — queries the Win32 Native Wifi API (`wlanapi.dll`) directly via `ctypes` for live connected-AP RSSI in true dBm plus periodic background `WlanScan` refreshes of all visible BSSIDs (falling back to locale-independent `netsh wlan` parsing if needed). On Windows 11 24H2+, enabling **Privacy & security → Location** unlocks multi-AP neighbor BSSID enumeration; single-link connected RSSI still works without it.
 - **macOS** — Apple removed the old `airport` tool and now **redacts the network name (SSID)** from `wdutil`/`system_profiler` unless the process has Location Services permission. RSSI still flows, so sensing works; if the SSID shows blank, grant the terminal app Location access, otherwise RavenScope shows the network as hidden. The no-sudo `system_profiler` path also parses the **"Other Local Wi-Fi Networks"** list, so several illuminators (connected AP + visible neighbours) are available without sudo and direction becomes meaningful — but those neighbour readings come from the periodic scan (slow to refresh), so the connected AP still does most of the live motion work. `--backend ping` remains a reliable universal alternative.
 - **Anything** — `--backend ping` measures gateway round-trip-time jitter as a motion proxy. Lower fidelity, but works everywhere with no privileges.
 

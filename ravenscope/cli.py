@@ -46,7 +46,7 @@ def main(argv=None) -> int:
     p.add_argument("--iface", default=None, help="WiFi interface name override")
     p.add_argument("--ignore-bssid", action="append", default=[],
                    metavar="BSSID",
-                   help="skip this AP/BSSID (repeatable)")
+                   help="skip this AP/BSSID before fusion (repeatable)")
     p.add_argument("--only-connected", action="store_true",
                    help="track only the AP the interface is associated with")
     p.add_argument("--ping-host", default=None,
@@ -95,7 +95,11 @@ def main(argv=None) -> int:
     engine.start()
 
     if args.headless:
-        return _headless_loop(engine)
+        try:
+            return _headless_loop(engine)
+        finally:
+            if store:
+                store.close()
 
     httpd = make_server(engine, store, host=args.host, port=args.port)
     url = f"http://{args.host}:{args.port}/"

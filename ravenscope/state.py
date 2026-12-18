@@ -61,15 +61,18 @@ class RoomState:
             return EMPTY
 
         t = lvl(energy)
-        # hysteresis: to step DOWN a level, require energy below the lower
-        # level's enter threshold minus the hysteresis band.
+        # hysteresis: to step DOWN out of a level, require energy to drop below
+        # THAT level's enter threshold minus the hysteresis band.
         if _ORDER[t] < cur:
-            thresholds = {ACTIVE: c.active_enter, MOTION: c.motion_enter,
-                          STILL: c.still_enter, EMPTY: 0.0}
+            exit_thresholds = [
+                (ACTIVE, c.active_enter - c.hysteresis, MOTION),
+                (MOTION, c.motion_enter - c.hysteresis, STILL),
+                (STILL, max(0.0, c.still_enter - c.hysteresis), EMPTY),
+            ]
             step_down_to = self.state
-            for s in (ACTIVE, MOTION, STILL, EMPTY):
-                if _ORDER[s] < cur and energy < thresholds[s] - c.hysteresis:
-                    step_down_to = s
+            for level, exit_at, lower in exit_thresholds:
+                if _ORDER[level] <= cur and energy < exit_at:
+                    step_down_to = lower
             return step_down_to
         return t
 
