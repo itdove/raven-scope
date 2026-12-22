@@ -1,0 +1,222 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from ravenscope.fingerprint import FingerprintManager
+from ravenscope.store import Store
+
+
+BSSID = "02:00:00:00:00:01"
+
+
+def topology(receiver_ids=("receiver-a",), locations=None):
+    locations = locations or {}
+    receivers = []
+    links = []
+    for index, receiver_id in enumerate(receiver_ids):
+        receivers.append({
+            "id": receiver_id,
+            "name": receiver_id,
+            "type": "linux_wifi",
+            "interface": f"wlan{index}",
+            "location": locations.get(receiver_id, f"position-{index}"),
+        })
+        links.append({
+            "id": f"link-{receiver_id}",
+            "receiver": receiver_id,
+            "measurement": "rssi",
+            "enabled": True,
+        })
+    return {
+        "access_points": [{
+            "id": "ap-one", "name": "AP one", "location": "Hall",
+            "bssids": [BSSID],
+        }],
+        "receivers": receivers,
+        "sensing_links": links,
+    }
+
+
+def measurement(receiver_id, ts, value):
+    return {
+        "receiver_id": receiver_id,
+        "bssid": BSSID,
+        "signal_type": "rssi",
+        "ts": ts,
+        "value": value,
+        "quality": 0.8,
+        "connected": True,
+        "fresh": True,
+    }
+
+
+class FingerprintLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(str(Path(self.temp.name) / "fingerprints.db"))
+        self.manager = FingerprintManager(self.store)
+        self.manager.update_topology(topology())
+
+    def tearDown(self):
+        self.store.close()
+        self.temp.cleanup()
+
+    def capture(self, room_id, activity, start, values, receiver_id="receiver-a",
+                duration=None):
+        self.manager.start_session(room_id, activity, now=start)
+        for index, value in enumerate(values):
+            ts = start + index
+            self.manager.observe(
+                [measurement(receiver_id, ts, value)], now=ts)
+        end = start + (duration if duration is not None else len(values))
+        return self.manager.stop_session(now=end)
+
+    def train_two_rooms(self):
+        self.capture("whole-home", "EMPTY", 1000,
+                     [-70.0] * 35, duration=35)
+        movement_a = [-60.0, -50.0] * 33
+        movement_b = [-70.0, -68.0] * 33
+        self.capture("Living Room", "MOTION", 1100, movement_a)
+        self.capture("Living Room", "MOTION", 1200, movement_a)
+        self.capture("Kitchen", "MOTION", 1300, movement_b)
+        self.capture("Kitchen", "MOTION", 1400, movement_b)
+
+    def capture_two_receivers(self, room_id, activity, start, values_a,
+                              values_b, duration):
+        self.manager.start_session(room_id, activity, now=start)
+        for index, (value_a, value_b) in enumerate(zip(values_a, values_b)):
+            ts = start + index
+            self.manager.observe([
+                measurement("receiver-a", ts, value_a),
+                measurement("receiver-b", ts + 0.1, value_b),
+            ], now=ts + 0.1)
+        return self.manager.stop_session(now=start + duration)
+
+    def train_two_receivers(self):
+        self.manager.update_topology(topology(
+            ("receiver-a", "receiver-b")))
+        self.capture_two_receivers(
+            "whole-home", "EMPTY", 1000, [-70.0] * 35, [-70.0] * 35, 35)
+        movement_a = [-60.0, -50.0] * 33
+        movement_b = [-70.0, -68.0] * 33
+        movement_c = [-65.0, -55.0] * 33
+        movement_d = [-45.0, -40.0] * 33
+        self.capture_two_receivers(
+            "Living Room", "MOTION", 1100,
+            movement_a, movement_c, 66)
+        self.capture_two_receivers(
+            "Living Room", "MOTION", 1200,
+            movement_a, movement_c, 66)
+        self.capture_two_receivers(
+            "Kitchen", "MOTION", 1300,
+            movement_b, movement_d, 66)
+        self.capture_two_receivers(
+            "Kitchen", "MOTION", 1400,
+            movement_b, movement_d, 66)
+
+    def test_labeled_sessions_validate_room_path_without_using_runtime_labels(self):
+        self.train_two_rooms()
+        self.assertEqual(self.manager.snapshot()["status"], "Calibrated")
+        result = self.manager.observe(
+            [measurement("receiver-a", 1465 + index, value)
+             for index, value in enumerate([-60.0, -50.0] * 5)],
+            now=1474)
+        self.assertEqual(result["decision"], "localized")
+        self.assertEqual(result["room_id"], "Living Room")
+        self.assertEqual(result["runtime_path_count"], 1)
+
+    def test_adding_receiver_preserves_validated_subset_and_history(self):
+        self.train_two_rooms()
+        before = len(self.store.fingerprint_feature_rows())
+        self.manager.update_topology(topology(
+            ("receiver-a", "receiver-b")))
+        status = self.manager.snapshot()
+        self.assertEqual(status["status"], "Partially Calibrated")
+        self.assertEqual(status["validated_path_count"], 1)
+        self.assertTrue(any(
+            row["receiver_id"] == "receiver-b" and
+            row["status"] == "Needs Calibration"
+            for row in status["paths"]))
+        self.assertEqual(len(self.store.fingerprint_feature_rows()), before)
+
+    def test_moving_receiver_marks_path_stale_without_deleting_sessions(self):
+        self.train_two_rooms()
+        before = len(self.store.fingerprint_feature_rows())
+        self.manager.update_topology(topology(
+            locations={"receiver-a": "new-position"}))
+        status = self.manager.snapshot()
+        self.assertEqual(status["status"], "Stale")
+        self.assertEqual(status["paths"][0]["status"], "Stale")
+        self.assertEqual(len(self.store.fingerprint_feature_rows()), before)
+        self.assertEqual(
+            self.store.fingerprint_sessions()[-1]["status"], "complete")
+
+    def test_multi_receiver_fusion_requires_fresh_same_window_observations(self):
+        self.train_two_receivers()
+        self.assertEqual(self.manager.snapshot()["validated_path_count"], 2)
+
+        now = 1470.0
+        fused_rows = []
+        for index in range(5):
+            ts = now - 0.5 + index * 0.1
+            fused_rows.extend([
+                measurement("receiver-a", ts, -55.0),
+                measurement("receiver-b", ts + 0.1, -60.0),
+            ])
+        fused = self.manager.observe(fused_rows, now=now)
+        self.assertEqual(fused["runtime_path_count"], 2)
+        self.assertEqual(fused["path_coverage"], 1.0)
+        self.assertAlmostEqual(fused["timestamp_skew_seconds"], 0.1)
+
+        split_rows = []
+        for index in range(5):
+            split_rows.extend([
+                measurement("receiver-a", now + index * 0.2, -55.0),
+                measurement("receiver-b", now + 3.0 + index * 0.2, -60.0),
+            ])
+        split = self.manager.observe(split_rows, now=now + 4.0)
+        self.assertEqual(split["runtime_path_count"], 1)
+        self.assertEqual(split["path_coverage"], 0.5)
+        self.assertEqual(split["timestamp_skew_seconds"], 0.0)
+        self.assertEqual(len(split["runtime_paths"]), 1)
+
+    def test_feature_timestamps_retain_precision_and_completed_rows_are_immutable(self):
+        timestamp = 1700.123456
+        session_id = "immutable-session"
+        self.store.start_fingerprint_session(
+            session_id, "Living Room", "MOTION", timestamp - 60)
+        feature = {
+            "ts": timestamp,
+            "receiver_id": "receiver-a",
+            "transmitter_bssid": BSSID,
+            "measurement_type": "rssi",
+            "feature_name": "rssi_dbm",
+            "value": -61.0,
+            "path_signature": "signature",
+        }
+        self.assertEqual(
+            self.store.log_fingerprint_features(session_id, [feature]), 1)
+        self.assertTrue(self.store.finish_fingerprint_session(
+            session_id, timestamp))
+        self.assertEqual(
+            self.store.log_fingerprint_features(session_id, [dict(
+                feature, value=-20.0)]), 0)
+        rows = [
+            row for row in self.store.fingerprint_feature_rows()
+            if row["session_id"] == session_id
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["ts"], timestamp)
+        self.assertEqual(rows[0]["value"], -61.0)
+
+    def test_incomplete_motion_session_is_preserved_but_not_promoted(self):
+        result = self.capture(
+            "Living Room", "MOTION", 1000, [-60.0] * 20, duration=20)
+        self.assertEqual(result["last_session"]["status"], "incomplete")
+        self.assertEqual(
+            self.store.fingerprint_sessions()[0]["status"], "incomplete")
+        self.assertEqual(self.manager.snapshot()["status"], "Needs Calibration")
+
+
+if __name__ == "__main__":
+    unittest.main()

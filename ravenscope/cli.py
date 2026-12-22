@@ -13,17 +13,27 @@ Examples
 from __future__ import annotations
 
 import argparse
+import errno
+import math
+import os
 import sys
 import threading
 import time
 import webbrowser
 
 from .capture import select_backend
+from .capture.base import NoRssiBackend, normalize_bssid
+from .capture.csi import CsiUdpBackend
 from .capture.ruview_csi import probe as probe_ruview
+from .control import ArmStateStore
 from .engine import SensingEngine
+from .notify import NtfyNotifier
 from .server import make_server
 from .state import StateConfig
 from .store import Store
+from .topology import (
+    enabled_sensing_links, load_topology, topology_capture_allowlist,
+)
 
 _BANNER = r"""
  ___                   ___
@@ -35,6 +45,12 @@ _BANNER = r"""
 
 
 def main(argv=None) -> int:
+    def _bssid_arg(value):
+        try:
+            return normalize_bssid(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc))
+
     p = argparse.ArgumentParser(
         prog="raven-scope",
         description="Turn your laptop's WiFi into a live motion/presence radar.")
@@ -43,10 +59,22 @@ def main(argv=None) -> int:
                    help="capture backend (default: auto-detect)")
     p.add_argument("--simulate", action="store_true",
                    help="run the built-in physics simulator (no radio needed)")
-    p.add_argument("--iface", default=None, help="WiFi interface name override")
     p.add_argument("--ignore-bssid", action="append", default=[],
                    metavar="BSSID",
                    help="skip this AP/BSSID before fusion (repeatable)")
+    p.add_argument("--allow-ssid", action="append", default=[],
+                   metavar="SSID",
+                   help=("only track BSSIDs with an exact, case-sensitive "
+                         "SSID (repeatable)"))
+    p.add_argument("--allow-bssid", action="append", type=_bssid_arg, default=[],
+                   metavar="BSSID",
+                   help="only track this validated BSSID (repeatable)")
+    p.add_argument("--config", default=None, metavar="PATH",
+                   help=("YAML access-point, receiver, and sensing-link topology; "
+                         "dashboard link toggles are atomically saved"))
+    p.add_argument("--strict-own-network", action="store_true",
+                   help=("Linux: query only the associated BSSID via `iw link`; "
+                         "requires --allow-bssid or --config; never scans"))
     p.add_argument("--only-connected", action="store_true",
                    help="track only the AP the interface is associated with")
     p.add_argument("--ping-host", default=None,
@@ -57,25 +85,109 @@ def main(argv=None) -> int:
                    help="seconds between samples (default 0.4)")
     p.add_argument("--calibrate", type=float, default=30.0,
                    help="baseline calibration seconds (default 30)")
+    p.add_argument(
+        "--hybrid-fusion", choices=["max", "mean", "weighted"], default="max",
+        help="Hybrid evidence fusion rule (default: max)")
+    p.add_argument(
+        "--hybrid-rssi-weight", type=float, default=0.5,
+        help="RSSI share for weighted Hybrid fusion, from 0 to 1 (default 0.5)")
     p.add_argument("--db", default="ravenscope.db", help="SQLite log path")
     p.add_argument("--no-store", action="store_true", help="disable logging")
-    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument(
+        "--history-retention-days", type=int, choices=(7, 30, 90), default=30,
+        metavar="{7,30,90}",
+        help="retain signal, motion, and event history for this many days (default 30)")
+    p.add_argument("--ntfy-url", default=None, metavar="URL",
+                   help=("optional ntfy topic on localhost/private LAN; sends "
+                         "state and configured AP labels only"))
+    p.add_argument("--exit-delay", type=float, default=60.0, metavar="SECONDS",
+                   help="seconds before motion alarms activate after arming (default 60)")
+    p.add_argument(
+        "--arm-state", default="~/.config/ravenscope/arm-state.json",
+        metavar="PATH",
+        help=("private JSON file for persistent arm state "
+              "(default ~/.config/ravenscope/arm-state.json)"))
+    p.add_argument(
+        "--host", default="127.0.0.1",
+        help=("dashboard listen address; use 0.0.0.0 for all local interfaces "
+              "(the address must belong to this machine)"))
     p.add_argument("--port", type=int, default=8731)
     p.add_argument("--no-browser", action="store_true")
     p.add_argument("--headless", action="store_true",
                    help="no server/UI; print state to the terminal")
     args = p.parse_args(argv)
-
-    kind = "simulate" if args.simulate else args.backend
+    control_password = os.environ.get("RAVENSCOPE_CONTROL_PASSWORD")
+    if control_password is not None and (
+            len(control_password) < 12 or
+            not all(0x21 <= ord(character) <= 0x7e
+                    for character in control_password)):
+        p.error(
+            "RAVENSCOPE_CONTROL_PASSWORD must be at least 12 visible ASCII characters")
+    if not math.isfinite(args.exit_delay) or args.exit_delay < 0:
+        p.error("--exit-delay must be a finite, non-negative number")
+    if not math.isfinite(args.calibrate) or args.calibrate < 0:
+        p.error("--calibrate must be a finite, non-negative number")
+    if (not math.isfinite(args.hybrid_rssi_weight) or
+            not 0 <= args.hybrid_rssi_weight <= 1):
+        p.error("--hybrid-rssi-weight must be between 0 and 1")
+    topology = None
+    if args.config:
+        try:
+            topology = load_topology(args.config)
+        except ValueError as exc:
+            print(f"  ✗ {exc}", file=sys.stderr)
+            return 2
+    if args.simulate and topology:
+        p.error("--simulate cannot be combined with --config")
+    if args.strict_own_network and not (
+            args.allow_bssid or topology):
+        p.error("--strict-own-network requires --allow-bssid or --config")
+    if args.ntfy_url and not topology:
+        p.error("--ntfy-url requires --config with AP installation locations")
+    if topology and args.allow_ssid:
+        p.error("--allow-ssid cannot be combined with --config")
 
     print(_BANNER)
+    rssi_backends = {}
     try:
-        backend = select_backend(kind=kind, iface=args.iface,
-                                 allow_sudo=args.allow_sudo,
-                                 ping_host=args.ping_host,
-                                 ignore_bssids=args.ignore_bssid,
-                                 only_connected=args.only_connected)
+        if topology:
+            if args.backend not in ("auto", "linux"):
+                p.error("receiver type in --config selects the capture backend")
+            access_points = topology_capture_allowlist(topology)
+            linux_receivers = [
+                receiver for receiver in topology["receivers"]
+                if receiver["type"] == "linux_wifi"]
+            if linux_receivers:
+                if not sys.platform.startswith("linux"):
+                    p.error("linux_wifi receivers require RavenScope to run on Linux")
+                for receiver in linux_receivers:
+                    rssi_backends[receiver["id"]] = select_backend(
+                        kind="linux", iface=receiver["interface"],
+                        allow_sudo=args.allow_sudo,
+                        ignore_bssids=args.ignore_bssid,
+                        only_connected=args.only_connected,
+                        allow_bssids=args.allow_bssid,
+                        strict_own_network=args.strict_own_network,
+                        access_points=access_points)
+                backend = rssi_backends[linux_receivers[0]["id"]]
+            else:
+                if args.allow_bssid or args.only_connected or args.strict_own_network:
+                    p.error("RSSI capture options require a linux_wifi receiver")
+                backend = NoRssiBackend()
+        else:
+            kind = "simulate" if args.simulate else args.backend
+            backend = select_backend(
+                kind=kind, allow_sudo=args.allow_sudo,
+                ping_host=args.ping_host, ignore_bssids=args.ignore_bssid,
+                only_connected=args.only_connected, allow_ssids=args.allow_ssid,
+                allow_bssids=args.allow_bssid,
+                strict_own_network=args.strict_own_network)
     except RuntimeError as e:
+        for opened_backend in rssi_backends.values():
+            try:
+                opened_backend.close()
+            except Exception:
+                pass
         print(f"  ✗ {e}", file=sys.stderr)
         return 2
 
@@ -83,15 +195,95 @@ def main(argv=None) -> int:
     print(f"  capture backend : {backend.name} — {backend.description}")
     print(f"  RuView CSI core : {'detected v'+str(rv.version) if rv.installed else 'not installed'}")
     print(f"  sample interval : {args.interval:.2f}s   calibration: {args.calibrate:.0f}s")
+    csi_backend = None
+    csi_node_configurations = {}
+    csi_receivers = {
+        receiver["id"]: receiver
+        for receiver in (topology or {}).get("receivers", ())
+        if receiver["type"] == "esp32_csi"
+    }
+    linked_csi_receivers = {
+        link["receiver"] for link in (topology or {}).get("sensing_links", ())
+        if link["measurement"] == "csi"
+    }
+    if linked_csi_receivers:
+        active_csi_receivers = [
+            csi_receivers[receiver_id]
+            for receiver_id in sorted(linked_csi_receivers)
+        ]
+        bind_values = {
+            (receiver["bind_address"], receiver["port"])
+            for receiver in active_csi_receivers
+        }
+        if len(bind_values) != 1:
+            print(
+                "  ✗ all ESP32 CSI receivers must share bind_address and port",
+                file=sys.stderr)
+            backend.close()
+            return 2
+        csi_bind, csi_port = next(iter(bind_values))
+        for receiver in active_csi_receivers:
+            csi_node_configurations[receiver["node_id"]] = {
+                "allowed_sources": receiver["allowed_sources"],
+                "calibration_seconds": receiver["calibration_seconds"],
+            }
+        try:
+            csi_backend = CsiUdpBackend(
+                node_configurations=csi_node_configurations,
+                bind_address=csi_bind, port=csi_port,
+                calibration_seconds=args.calibrate)
+        except ValueError as exc:
+            print(f"  ✗ CSI configuration: {exc}", file=sys.stderr)
+            backend.close()
+            return 2
+        print(
+            f"  CSI receivers   : UDP {csi_bind}:{csi_port} "
+            f"({len(csi_node_configurations)} authorized node(s))")
+    else:
+        print("  CSI receiver    : not configured (RSSI remains available)")
     if backend.quantity == "proxy":
         print("  note            : using ping-jitter proxy (no RSSI tool found)")
     print()
 
-    store = None if args.no_store else Store(args.db)
+    store = (None if args.no_store else Store(
+        args.db, retention_days=args.history_retention_days))
     engine = SensingEngine(
         backend=backend, store=store, interval=args.interval,
         calibrate_seconds=args.calibrate, state_cfg=StateConfig(),
-        ruview_note=rv.note, ruview_installed=rv.installed)
+        ruview_note=rv.note, ruview_installed=rv.installed,
+        topology_config_path=args.config,
+        arm_state_store=ArmStateStore(args.arm_state),
+        exit_delay_seconds=args.exit_delay,
+        control_enabled=True,
+        control_auth_required=bool(control_password),
+        csi_backend=csi_backend,
+        rssi_backends=rssi_backends,
+        rssi_backend_factory=(
+            lambda receiver, allowlist: select_backend(
+                kind="linux", iface=receiver["interface"],
+                allow_sudo=args.allow_sudo,
+                ignore_bssids=args.ignore_bssid,
+                only_connected=args.only_connected,
+                allow_bssids=args.allow_bssid,
+                strict_own_network=args.strict_own_network,
+                access_points=allowlist)
+            if receiver.get("type") == "linux_wifi" else None),
+        topology_config=topology or {},
+        hybrid_fusion=args.hybrid_fusion,
+        hybrid_rssi_weight=args.hybrid_rssi_weight)
+    notifier = None
+    if args.ntfy_url:
+        try:
+            notifier = NtfyNotifier(args.ntfy_url)
+        except ValueError as exc:
+            if store:
+                store.close()
+            if csi_backend:
+                csi_backend.close()
+            backend.close()
+            print(f"  ✗ {exc}", file=sys.stderr)
+            return 2
+        engine.add_listener(notifier)
     engine.start()
 
     if args.headless:
@@ -100,10 +292,37 @@ def main(argv=None) -> int:
         finally:
             if store:
                 store.close()
+            if notifier:
+                notifier.close()
 
-    httpd = make_server(engine, store, host=args.host, port=args.port)
+    try:
+        httpd = make_server(
+            engine, store, host=args.host, port=args.port,
+            control_password=control_password)
+    except OSError as exc:
+        engine.stop()
+        if store:
+            store.close()
+        if notifier:
+            notifier.close()
+        hint = (
+            "the --host address must be assigned to this machine; use "
+            "--host 0.0.0.0 to listen on all interfaces"
+            if exc.errno == errno.EADDRNOTAVAIL else
+            "the dashboard port may already be in use"
+            if exc.errno == errno.EADDRINUSE else
+            "check the dashboard bind address and port")
+        print(
+            f"  ✗ cannot start dashboard at {args.host}:{args.port}: "
+            f"{exc}\n    {hint}",
+            file=sys.stderr)
+        return 2
     url = f"http://{args.host}:{args.port}/"
     print(f"  ▶ dashboard live at  {url}")
+    if control_password:
+        print("    arm/disarm control: enabled (password protected)")
+    else:
+        print("    arm/disarm control: enabled (no password configured)")
     print("    (Ctrl-C to stop)\n")
     if not args.no_browser:
         threading.Timer(0.8, lambda: _open(url)).start()
@@ -116,6 +335,8 @@ def main(argv=None) -> int:
         engine.stop()
         if store:
             store.close()
+        if notifier:
+            notifier.close()
     return 0
 
 

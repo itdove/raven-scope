@@ -21,8 +21,9 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-# Optional: enables RuView's CSI tier (needs CSI hardware to actually feed it).
-# On macOS/Linux this builds from source and requires a Rust toolchain.
+# Optional RuView extractor probe/development dependency. The live ADR-018 UDP
+# receiver is stdlib-only and still requires an authorized CSI node stream.
+# On macOS/Linux installing this package may build from source and need Rust.
 ruview = ["ruview>=2.0.0a1"]
 
 [project.scripts]

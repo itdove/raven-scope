@@ -1,0 +1,40 @@
+# Copy to a private local file and replace all example values.
+# Access points are the independent, authorized transmitter inventory.
+# Receivers describe collection hardware and policy; they do not belong to an AP.
+# Sensing links enable a receiver/capability policy. Actual transmitter routes are
+# observed dynamically as (receiver, BSSID, sensing type) measurements.
+access_points:
+  - id: example-router
+    name: "Example router"
+    location: "Example installation"
+    bssids:
+      - "02:00:00:00:00:01"
+      - "02:00:00:00:00:02"
+
+receivers:
+  - id: linux-laptop
+    name: "Linux Wi-Fi receiver"
+    type: linux_wifi
+    location: "Example room"
+    interface: "wlan0"
+  - id: esp32-csi-a
+    name: "ESP32 CSI receiver A"
+    type: esp32_csi
+    location: "Example room"
+    node_id: 7
+    # Sender source allowlist is receiver policy, not transmitter authorization.
+    allowed_sources:
+      - "192.0.2.40/32"
+    bind_address: "0.0.0.0"
+    port: 5005
+    calibration_seconds: 30
+
+sensing_links:
+  - id: laptop-rssi
+    receiver: linux-laptop
+    measurement: rssi
+    enabled: true
+  - id: esp32-csi
+    receiver: esp32-csi-a
+    measurement: csi
+    enabled: true

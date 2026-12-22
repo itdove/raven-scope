@@ -20,6 +20,13 @@ ENV/
 *.db-wal
 *.db-shm
 
+# Local topologies can contain private BSSIDs, receiver addresses, and locations.
+access-points.yaml
+access_points.yaml
+*-aps.yaml
+topology.yaml
+*-topology.yaml
+
 # OS / editor files
 .DS_Store
 Thumbs.db

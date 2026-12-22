@@ -42,7 +42,7 @@ class RoomState:
     def __init__(self, cfg: Optional[StateConfig] = None):
         self.cfg = cfg or StateConfig()
         self.state = EMPTY
-        self.since = time.time()
+        self.since = time.monotonic()
         self._pending: Optional[str] = None
         self._pending_count = 0
         self._below_floor_since: Optional[float] = None
@@ -78,8 +78,8 @@ class RoomState:
 
     def update(self, energy: float, now: Optional[float] = None
                ) -> Tuple[str, Optional[str]]:
-        """Feed one fused energy value. Returns (state, transition_event|None)."""
-        now = now or time.time()
+        """Feed one fused value; ``now`` is a monotonic timestamp if supplied."""
+        now = time.monotonic() if now is None else float(now)
         target = self._target(energy)
 
         # EMPTY requires a sustained quiet hold to avoid declaring "empty" the
@@ -114,4 +114,4 @@ class RoomState:
 
     @property
     def dwell(self) -> float:
-        return time.time() - self.since
+        return time.monotonic() - self.since

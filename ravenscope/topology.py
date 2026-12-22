@@ -1,0 +1,416 @@
+"""Validated, dependency-free YAML for APs, receivers, and sensing links."""
+
+from __future__ import annotations
+
+import ast
+import ipaddress
+import json
+import math
+import os
+import re
+import stat
+import tempfile
+
+from .capture.base import normalize_bssid
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_ROOT_KEYS = ("access_points", "receivers", "sensing_links")
+_LIST_FIELDS = {
+    "access_points": {"bssids"},
+    "receivers": {"allowed_sources"},
+    "sensing_links": set(),
+}
+
+
+def _strip_comment(line: str) -> str:
+    quote = None
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote == '"':
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#":
+            return line[:index]
+    return line
+
+
+def _scalar(value: str, field: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{field} must not be empty")
+    if value[0] in ("'", '"'):
+        try:
+            value = (json.loads(value) if value[0] == '"'
+                     else ast.literal_eval(value))
+        except (ValueError, SyntaxError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid quoted {field}") from exc
+        if not isinstance(value, str):
+            raise ValueError(f"{field} must be a string")
+    elif value.startswith(("[", "{", "|", ">")):
+        raise ValueError(f"{field} must be a plain or quoted string")
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{field} must not be empty")
+    return value
+
+
+def _as_id(value, field):
+    value = _scalar(value, field)
+    if not _ID_RE.fullmatch(value):
+        raise ValueError(f"{field} must use letters, digits, '.', '_' or '-'")
+    return value
+
+
+def _as_bool(value, field):
+    normalized = _scalar(value, field).lower()
+    if normalized not in ("true", "false"):
+        raise ValueError(f"{field} must be true or false")
+    return normalized == "true"
+
+
+def _as_int(value, field, minimum, maximum):
+    try:
+        number = int(_scalar(value, field), 10)
+    except ValueError as exc:
+        raise ValueError(f"{field} must be an integer") from exc
+    if not minimum <= number <= maximum:
+        raise ValueError(f"{field} must be between {minimum} and {maximum}")
+    return number
+
+
+def load_topology(path: str) -> dict:
+    """Parse and validate the supported YAML subset for the sensing topology."""
+    try:
+        with open(os.path.expanduser(path), "r", encoding="utf-8") as stream:
+            lines = stream.readlines()
+    except OSError as exc:
+        raise ValueError(f"cannot read topology configuration: {exc}") from exc
+
+    config = {key: [] for key in _ROOT_KEYS}
+    root_seen = set()
+    section = current = list_field = None
+    current_fields = set()
+
+    for number, raw in enumerate(lines, 1):
+        if "\t" in raw:
+            raise ValueError(f"line {number}: tabs are not allowed in YAML indentation")
+        line = _strip_comment(raw.rstrip("\r\n")).rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        text = line.strip()
+
+        if indent == 0:
+            key, separator, value = text.partition(":")
+            if not separator or value.strip() or key not in _ROOT_KEYS:
+                raise ValueError(
+                    f"line {number}: expected one of: {', '.join(_ROOT_KEYS)}")
+            if key in root_seen:
+                raise ValueError(f"line {number}: duplicate top-level key {key!r}")
+            root_seen.add(key)
+            section = key
+            current = None
+            list_field = None
+            continue
+
+        if section is None:
+            raise ValueError(f"line {number}: expected a top-level section")
+
+        if indent == 2 and text.startswith("- "):
+            key, separator, value = text[2:].partition(":")
+            if not separator or key.strip() != "id":
+                raise ValueError(f"line {number}: each {section} entry must start with '- id:'")
+            current = {"id": _as_id(value, f"line {number} {section} id")}
+            current_fields = {"id"}
+            config[section].append(current)
+            list_field = None
+            continue
+
+        if current is None:
+            raise ValueError(f"line {number}: list entry expected under {section!r}")
+
+        if indent == 6 and text.startswith("- "):
+            if list_field not in _LIST_FIELDS[section]:
+                raise ValueError(f"line {number}: list item outside a list field")
+            current[list_field].append(
+                _scalar(text[2:], f"line {number} {list_field} item"))
+            continue
+
+        if indent == 4:
+            key, separator, value = text.partition(":")
+            key = key.strip()
+            allowed = {
+                "access_points": {"name", "location", "bssids"},
+                "receivers": {
+                    "name", "type", "location", "interface", "node_id",
+                    "allowed_sources", "bind_address", "port",
+                    "calibration_seconds",
+                },
+                "sensing_links": {
+                    "receiver", "measurement", "enabled",
+                },
+            }[section]
+            if not separator or key not in allowed:
+                raise ValueError(
+                    f"line {number}: unsupported {section} field {key!r}")
+            if key in current_fields:
+                raise ValueError(f"line {number}: duplicate field {key!r}")
+            current_fields.add(key)
+            if key in _LIST_FIELDS[section]:
+                if value.strip():
+                    raise ValueError(
+                        f"line {number}: use an indented list under {key!r}")
+                current[key] = []
+                list_field = key
+            else:
+                list_field = None
+                current[key] = value.strip()
+            continue
+
+        raise ValueError(f"line {number}: invalid indentation or unsupported YAML")
+
+    if root_seen != set(_ROOT_KEYS):
+        missing = sorted(set(_ROOT_KEYS) - root_seen)
+        raise ValueError("missing top-level section(s): " + ", ".join(missing))
+
+    aps, receivers, links = (
+        config["access_points"], config["receivers"], config["sensing_links"])
+    if not aps:
+        raise ValueError("'access_points' must contain at least one transmitter")
+    if not receivers:
+        raise ValueError("'receivers' must contain at least one receiver")
+    if not links:
+        raise ValueError("'sensing_links' must contain at least one link")
+
+    def unique_ids(records, label):
+        ids = [record["id"] for record in records]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"{label} IDs must be unique")
+
+    unique_ids(aps, "access point")
+    unique_ids(receivers, "receiver")
+    unique_ids(links, "sensing link")
+
+    bssid_to_ap = {}
+    ap_by_id = {}
+    for ap in aps:
+        if "name" not in ap or "location" not in ap or not ap.get("bssids"):
+            raise ValueError(
+                f"access point {ap['id']!r} requires name, location, and BSSIDs")
+        ap["name"] = _scalar(ap["name"], "access point name")
+        ap["location"] = _scalar(ap["location"], "access point location")
+        normalized = []
+        for value in ap["bssids"]:
+            bssid = normalize_bssid(value)
+            if bssid in bssid_to_ap:
+                raise ValueError(f"BSSID {bssid} is assigned more than once")
+            bssid_to_ap[bssid] = ap["id"]
+            normalized.append(bssid)
+        ap["bssids"] = tuple(normalized)
+        ap_by_id[ap["id"]] = ap
+
+    receiver_by_id = {}
+    node_ids = set()
+    linux_receivers = []
+    for receiver in receivers:
+        required = {"name", "location", "type"}
+        if not required.issubset(receiver):
+            raise ValueError(
+                f"receiver {receiver['id']!r} requires name, type, and location")
+        receiver["name"] = _scalar(receiver["name"], "receiver name")
+        receiver["location"] = _scalar(receiver["location"], "receiver location")
+        receiver_type = _scalar(receiver["type"], "receiver type").lower()
+        if receiver_type not in ("linux_wifi", "esp32_csi"):
+            raise ValueError(
+                f"receiver {receiver['id']!r} type must be linux_wifi or esp32_csi")
+        receiver["type"] = receiver_type
+        if receiver_type == "linux_wifi":
+            if "interface" not in receiver:
+                raise ValueError(
+                    f"linux_wifi receiver {receiver['id']!r} requires interface")
+            receiver["interface"] = _scalar(
+                receiver["interface"], "Linux Wi-Fi interface")
+            linux_receivers.append(receiver)
+            for forbidden in (
+                    "node_id", "allowed_sources", "bind_address", "port",
+                    "calibration_seconds"):
+                if forbidden in receiver:
+                    raise ValueError(
+                        f"linux_wifi receiver cannot set {forbidden}")
+        else:
+            if "interface" in receiver:
+                raise ValueError("esp32_csi receiver cannot set interface")
+            if "node_id" not in receiver:
+                raise ValueError(
+                    f"esp32_csi receiver {receiver['id']!r} requires node_id")
+            node_id = _as_int(receiver["node_id"], "CSI node_id", 0, 255)
+            if node_id in node_ids:
+                raise ValueError(f"CSI node_id {node_id} is assigned more than once")
+            node_ids.add(node_id)
+            receiver["node_id"] = node_id
+            sources = receiver.get("allowed_sources", [])
+            if not sources:
+                raise ValueError(
+                    f"esp32_csi receiver {receiver['id']!r} requires allowed_sources")
+            networks = []
+            for source in sources:
+                try:
+                    network = ipaddress.ip_network(source, strict=False)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"invalid CSI allowed source {source!r}") from exc
+                if network.version != 4:
+                    raise ValueError("CSI allowed sources must be IPv4 networks")
+                networks.append(str(network))
+            receiver["allowed_sources"] = tuple(networks)
+            receiver["bind_address"] = _scalar(
+                receiver.get("bind_address", "0.0.0.0"), "CSI bind_address")
+            try:
+                ipaddress.IPv4Address(receiver["bind_address"])
+            except ipaddress.AddressValueError as exc:
+                raise ValueError("CSI bind_address must be an IPv4 address") from exc
+            receiver["port"] = _as_int(
+                str(receiver.get("port", "5005")), "CSI port", 1, 65535)
+            try:
+                calibration = float(receiver.get("calibration_seconds", "30"))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("CSI calibration_seconds must be a number") from exc
+            if not math.isfinite(calibration) or calibration < 0:
+                raise ValueError(
+                    "CSI calibration_seconds must be finite and non-negative")
+            receiver["calibration_seconds"] = calibration
+        receiver_by_id[receiver["id"]] = receiver
+    linux_interfaces = [receiver["interface"] for receiver in linux_receivers]
+    if len(set(linux_interfaces)) != len(linux_interfaces):
+        raise ValueError("each linux_wifi receiver must use a unique interface")
+
+    seen_links = set()
+    for link in links:
+        required = {"receiver", "measurement"}
+        if not required.issubset(link):
+            raise ValueError(
+                f"sensing link {link['id']!r} requires receiver and measurement")
+        receiver_id = _as_id(link["receiver"], "sensing-link receiver")
+        if receiver_id not in receiver_by_id:
+            raise ValueError(
+                f"sensing link {link['id']!r} references unknown receiver {receiver_id!r}")
+        link["receiver"] = receiver_id
+        measurement = _scalar(link["measurement"], "sensing-link measurement").lower()
+        if measurement not in ("rssi", "csi"):
+            raise ValueError("sensing-link measurement must be rssi or csi")
+        receiver_type = receiver_by_id[receiver_id]["type"]
+        if ((measurement == "rssi" and receiver_type != "linux_wifi") or
+                (measurement == "csi" and receiver_type != "esp32_csi")):
+            raise ValueError(
+                f"{measurement} sensing links require a matching receiver type")
+        link["measurement"] = measurement
+        link["enabled"] = (
+            _as_bool(link["enabled"], "sensing-link enabled")
+            if "enabled" in link else True)
+        identity = (receiver_id, measurement)
+        if identity in seen_links:
+            raise ValueError(
+                f"duplicate {measurement} sensing link for receiver {receiver_id!r}")
+        seen_links.add(identity)
+        link["receiver_name"] = receiver_by_id[receiver_id]["name"]
+        link["receiver_location"] = receiver_by_id[receiver_id]["location"]
+        link["receiver_type"] = receiver_type
+        if measurement == "csi":
+            link["node_id"] = receiver_by_id[receiver_id]["node_id"]
+
+    return config
+
+
+def topology_capture_allowlist(config: dict) -> dict:
+    """Return the AP-only shape consumed by the platform capture backends."""
+    return {
+        ap["name"]: {
+            "id": ap["id"],
+            "location": ap["location"],
+            "bssids": ap["bssids"],
+        }
+        for ap in config["access_points"]
+    }
+
+
+def enabled_sensing_links(config: dict) -> list:
+    return [link for link in config.get("sensing_links", ()) if link["enabled"]]
+
+
+def save_topology(path: str, config: dict) -> None:
+    """Atomically rewrite a validated topology while preserving file mode."""
+    lines = []
+    for section in _ROOT_KEYS:
+        lines.append(f"{section}:")
+        for record in config[section]:
+            lines.append(f"  - id: {json.dumps(record['id'], ensure_ascii=False)}")
+            if section == "access_points":
+                lines.extend([
+                    f"    name: {json.dumps(record['name'], ensure_ascii=False)}",
+                    f"    location: {json.dumps(record['location'], ensure_ascii=False)}",
+                    "    bssids:",
+                ])
+                lines.extend(f"      - {json.dumps(bssid)}"
+                             for bssid in record["bssids"])
+            elif section == "receivers":
+                for key in ("name", "type", "location"):
+                    lines.append(
+                        f"    {key}: {json.dumps(record[key], ensure_ascii=False)}")
+                if record["type"] == "linux_wifi":
+                    lines.append(
+                        f"    interface: {json.dumps(record['interface'])}")
+                else:
+                    lines.extend([
+                        f"    node_id: {record['node_id']}",
+                        "    allowed_sources:",
+                    ])
+                    lines.extend(
+                        f"      - {json.dumps(source)}"
+                        for source in record["allowed_sources"])
+                    lines.append(
+                        f"    bind_address: {json.dumps(record['bind_address'])}")
+                    lines.append(f"    port: {record['port']}")
+                    lines.append(
+                        f"    calibration_seconds: {record['calibration_seconds']:g}")
+            else:
+                lines.extend([
+                    f"    receiver: {json.dumps(record['receiver'])}",
+                    f"    measurement: {record['measurement']}",
+                    f"    enabled: {'true' if record['enabled'] else 'false'}",
+                ])
+    destination = os.path.realpath(os.path.expanduser(path))
+    parent = os.path.dirname(destination) or "."
+    mode = stat.S_IMODE(os.stat(destination).st_mode)
+    fd, temporary = tempfile.mkstemp(
+        prefix=".ravenscope-topology-", suffix=".tmp", dir=parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write("\n".join(lines) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        try:
+            directory_fd = os.open(parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
