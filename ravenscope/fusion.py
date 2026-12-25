@@ -14,12 +14,14 @@ order APs were discovered. It is a genuine relative cue, not a calibrated angle.
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+import time
+from typing import Dict, List, Optional, Tuple
 
 from .dsp import LinkStats
 
 
-def fuse_energy(links: Dict[str, LinkStats]) -> Tuple[float, int]:
+def fuse_energy(links: Dict[str, LinkStats], now: Optional[float] = None,
+                stale_after: float = 3.0) -> Tuple[float, int]:
     """Fuse per-link motion energy into one room-energy value (~0..1).
 
     Motion perturbs the link(s) whose path a moving body actually crosses — not
@@ -33,7 +35,13 @@ def fuse_energy(links: Dict[str, LinkStats]) -> Tuple[float, int]:
 
     Returns (fused_energy in ~0..1, n_reliable_links).
     """
-    eligible = [s for s in links.values() if s.samples >= 5]
+    now = time.time() if now is None else float(now)
+    eligible = [
+        s for s in links.values()
+        if s.samples >= 5 and
+        (s.last_observed_at is None or
+         max(0.0, now - s.last_observed_at) <= stale_after)
+    ]
     if not eligible:
         return 0.0, 0
 
@@ -43,7 +51,8 @@ def fuse_energy(links: Dict[str, LinkStats]) -> Tuple[float, int]:
     # has ~0 energy and simply loses the max, so it cannot dilute a real signal.
     fused = max(s.energy for s in pool)
 
-    n_reliable = sum(1 for s in links.values() if s.reliable)
+    n_reliable = sum(
+        1 for s in eligible if s.reliable)
     return fused, n_reliable
 
 

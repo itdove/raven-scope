@@ -20,9 +20,12 @@ nothing but the Python standard library.
 from __future__ import annotations
 
 import math
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Deque, Optional
+
+_TRANSIENT_RESET_GAP_SECONDS = 3.0
 
 
 def _median(values) -> float:
@@ -83,6 +86,10 @@ class LinkStats:
     coherence: float = 0.0         # how trustworthy this link is right now
     samples: int = 0
     reliable: bool = False
+    last_observed_at: Optional[float] = None
+    physical_ap: str = ""
+    location: str = ""
+    band: str = ""
 
 
 class LinkProcessor:
@@ -96,19 +103,62 @@ class LinkProcessor:
         baseline_alpha: float = 0.02,
         motion_window: int = 16,
         hampel_window: int = 7,
+        sample_interval: float = 0.4,
+        physical_ap: str = "",
+        location: str = "",
+        band: str = "",
     ):
-        self.stats = LinkStats(bssid=bssid, ssid=ssid)
+        if not math.isfinite(sample_interval) or sample_interval <= 0:
+            raise ValueError("sample_interval must be finite and positive")
+        self.stats = LinkStats(
+            bssid=bssid, ssid=ssid, physical_ap=physical_ap,
+            location=location, band=band)
         self.hampel = Hampel(window=hampel_window)
         self.baseline_alpha = baseline_alpha
+        self.sample_interval = float(sample_interval)
         self.detrended: Deque[float] = deque(maxlen=motion_window)
         # calibration noise floor for this link (set during calibrate())
         self.noise_floor: float = 0.0
         self.noise_cal: Deque[float] = deque(maxlen=256)
         self._init = False
+        self._last_elapsed_at: Optional[float] = None
 
-    def push(self, rssi: float, calibrating: bool) -> LinkStats:
+    def push(self, rssi: float, calibrating: bool,
+             observed_at: Optional[float] = None,
+             elapsed_at: Optional[float] = None) -> LinkStats:
+        """Process one fresh reading.
+
+        ``observed_at`` is the source timestamp retained for freshness checks;
+        ``elapsed_at`` is its monotonic equivalent for DSP time constants.
+        """
         s = self.stats
+        has_source_time = observed_at is not None
+        observed_at = time.time() if observed_at is None else float(observed_at)
+        if elapsed_at is not None:
+            elapsed_at = float(elapsed_at)
+        elif has_source_time:
+            elapsed_at = observed_at
+        else:
+            # Direct callers without source timestamps represent nominal-rate
+            # samples, preserving the public push() behavior.
+            elapsed_at = (
+                (self._last_elapsed_at or 0.0) + self.sample_interval)
+        previous_elapsed_at = self._last_elapsed_at
+        elapsed = self.sample_interval
+        if previous_elapsed_at is not None:
+            elapsed = elapsed_at - previous_elapsed_at
+            if not math.isfinite(elapsed) or elapsed <= 0:
+                elapsed = self.sample_interval
+        if (previous_elapsed_at is not None and
+                elapsed_at - previous_elapsed_at >
+                _TRANSIENT_RESET_GAP_SECONDS):
+            # Retain explicit/adaptive calibration but discard transient samples
+            # across a long path outage; never bridge the gap as motion.
+            self.hampel.buf.clear()
+            self.detrended.clear()
+        self._last_elapsed_at = elapsed_at
         s.last_rssi = rssi
+        s.last_observed_at = observed_at
         s.samples += 1
 
         clean = self.hampel.push(rssi)
@@ -126,7 +176,20 @@ class LinkProcessor:
                 floor_est = max(self.noise_floor, 0.3)
                 if abs(clean - s.baseline) > 2.0 * floor_est:
                     a *= 0.1
-            s.baseline = (1 - a) * s.baseline + a * clean
+            # baseline_alpha is specified at the engine's nominal poll
+            # interval. Scale it by elapsed source time so a sparse scan-cache
+            # path has the same wall-clock baseline time constant as a live
+            # path; otherwise one update every ~36 s adapts ~90x slower than
+            # the nominal 0.4 s stream.
+            if a <= 0:
+                a = 0.0
+            elif a >= 1:
+                a = 1.0
+            else:
+                a = -math.expm1(
+                    (elapsed / self.sample_interval) * math.log1p(-a))
+            if clean != s.baseline:
+                s.baseline = (1 - a) * s.baseline + a * clean
 
         residual = clean - s.baseline
         self.detrended.append(residual)
@@ -160,6 +223,14 @@ class LinkProcessor:
             vals = sorted(self.noise_cal)
             idx = min(len(vals) - 1, int(0.75 * len(vals)))
             self.noise_floor = max(vals[idx], 0.3)
+
+    def restore_calibration(self, baseline: float, noise_floor: float) -> None:
+        """Restore only the learned baseline after a short capture dropout."""
+        if not math.isfinite(baseline) or not math.isfinite(noise_floor):
+            raise ValueError("calibration values must be finite")
+        self.stats.baseline = float(baseline)
+        self.noise_floor = max(float(noise_floor), 0.3)
+        self._init = True
 
 
 class AnomalyZScore:
