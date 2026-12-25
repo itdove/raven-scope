@@ -45,11 +45,12 @@ _SCALE_FLOORS = {
 }
 
 
-def _path_id(receiver_id: str, bssid: str, measurement_type: str) -> Tuple[str, str, str]:
-    return receiver_id, bssid.upper(), measurement_type
+def _path_id(receiver_id: str, bssid: Optional[str],
+             measurement_type: str) -> Tuple[str, Optional[str], str]:
+    return receiver_id, bssid.upper() if bssid else None, measurement_type
 
 
-def _feature_id(path: Tuple[str, str, str], feature_name: str):
+def _feature_id(path: Tuple[str, Optional[str], str], feature_name: str):
     return path + (feature_name,)
 
 
@@ -77,12 +78,17 @@ class FingerprintManager:
     def __init__(self, store):
         self.store = store
         self._lock = threading.RLock()
-        self._paths: Dict[Tuple[str, str, str], dict] = {}
-        self._models: Dict[Tuple[str, str, str], dict] = {}
-        self._path_status: Dict[Tuple[str, str, str], dict] = {}
-        self._last_values: Dict[Tuple[str, str, str, str], float] = {}
-        self._last_times: Dict[Tuple[str, str, str, str], float] = {}
-        self._rssi_windows: Dict[Tuple[str, str, str], List[Tuple[float, float]]] = {}
+        self._paths: Dict[Tuple[str, Optional[str], str], dict] = {}
+        self._path_frequencies: Dict[
+            Tuple[str, Optional[str], str], int] = {}
+        self._models: Dict[Tuple[str, Optional[str], str], dict] = {}
+        self._path_status: Dict[Tuple[str, Optional[str], str], dict] = {}
+        self._last_values: Dict[
+            Tuple[str, Optional[str], str, str], float] = {}
+        self._last_times: Dict[
+            Tuple[str, Optional[str], str, str], float] = {}
+        self._rssi_windows: Dict[Tuple[str, Optional[str], str], List[Tuple[float, float]]] = {}
+        self._active_measurement_types = None
         self._active_session: Optional[dict] = None
         self._last_snapshot = {}
         if self.store:
@@ -90,7 +96,8 @@ class FingerprintManager:
         self.update_topology({})
 
     @staticmethod
-    def _topology_paths(topology: dict) -> Dict[Tuple[str, str, str], dict]:
+    def _topology_paths(
+            topology: dict) -> Dict[Tuple[str, Optional[str], str], dict]:
         receivers = {
             receiver["id"]: receiver
             for receiver in (topology or {}).get("receivers", ())
@@ -106,18 +113,39 @@ class FingerprintManager:
             signal_type = link.get("measurement")
             if not receiver or signal_type not in _FEATURES_BY_TYPE:
                 continue
+            relevant_receiver = {
+                key: receiver.get(key)
+                for key in (
+                    "id", "type", "location", "interface", "node_id",
+                    "allowed_sources", "bind_address", "port",
+                )
+                if key in receiver
+            }
+            if signal_type == "csi":
+                identity = json.dumps({
+                    "receiver": relevant_receiver,
+                    "measurement_type": signal_type,
+                    "attribution_level": "receiver",
+                }, sort_keys=True, separators=(",", ":"), default=list)
+                signature = hashlib.sha256(
+                    identity.encode("utf-8")).hexdigest()
+                path = _path_id(receiver["id"], None, signal_type)
+                paths[path] = {
+                    "receiver_id": receiver["id"],
+                    "receiver_name": receiver.get("name", receiver["id"]),
+                    "receiver_location": receiver.get("location", ""),
+                    "transmitter_bssid": None,
+                    "measurement_type": signal_type,
+                    "access_point_id": None,
+                    "access_point_name": "Receiver-level CSI",
+                    "access_point_location": receiver.get("location", ""),
+                    "path_signature": signature,
+                }
+                continue
             for ap in access_points.values():
                 for bssid in ap.get("bssids", ()):
                     normalized = str(bssid).upper()
                     path = _path_id(receiver["id"], normalized, signal_type)
-                    relevant_receiver = {
-                        key: receiver.get(key)
-                        for key in (
-                            "id", "type", "location", "interface", "node_id",
-                            "allowed_sources", "bind_address", "port",
-                        )
-                        if key in receiver
-                    }
                     relevant_ap = {
                         key: ap.get(key)
                         for key in (
@@ -147,9 +175,23 @@ class FingerprintManager:
                     }
         return paths
 
+    def _current_path_signature(self, path, info: dict) -> str:
+        signature = info["path_signature"]
+        frequency = self._path_frequencies.get(path)
+        if info.get("measurement_type") != "csi" or frequency is None:
+            return signature
+        identity = f"{signature}|frequency_mhz={frequency}"
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
     def update_topology(self, topology: dict) -> None:
         with self._lock:
-            self._paths = self._topology_paths(topology)
+            paths = self._topology_paths(topology)
+            self._path_frequencies = {
+                path: frequency
+                for path, frequency in self._path_frequencies.items()
+                if path in paths
+            }
+            self._paths = paths
             self._rebuild_locked()
             self._last_snapshot = self._make_snapshot_locked({})
 
@@ -204,13 +246,40 @@ class FingerprintManager:
             }
             return result
 
+    def reset_room(self, room_id: str) -> dict:
+        """Remove one room's saved training captures and rebuild the model."""
+        if not self.store:
+            raise ValueError("fingerprint training requires database storage")
+        room_id = str(room_id or "").strip()
+        if not room_id or len(room_id) > 80:
+            raise ValueError("room identifier must contain 1 to 80 characters")
+        with self._lock:
+            if (self._active_session and
+                    self._active_session["room_id"] == room_id):
+                raise ValueError(
+                    "stop the active capture for this room before resetting it")
+            removed = self.store.delete_fingerprint_room(room_id)
+            self._rebuild_locked()
+            self._last_snapshot = self._make_snapshot_locked(self._last_values)
+            result = self.snapshot()
+            result["last_reset"] = {
+                "room_id": room_id,
+                **removed,
+            }
+            return result
+
     def observe(self, measurements: Iterable[dict],
-                now: Optional[float] = None) -> dict:
+                now: Optional[float] = None,
+                measurement_types: Optional[Iterable[str]] = None) -> dict:
         now = time.time() if now is None else float(now)
         with self._lock:
+            self._active_measurement_types = (
+                None if measurement_types is None
+                else frozenset(measurement_types))
             current = {}
             current_times = {}
             rows = []
+            frequency_changed = False
             for raw_measurement in measurements or ():
                 try:
                     measurement = (
@@ -224,10 +293,20 @@ class FingerprintManager:
                 receiver_id = measurement.receiver_id
                 bssid = measurement.transmitter_bssid
                 signal_type = measurement.measurement_type
+                if (self._active_measurement_types is not None and
+                        signal_type not in self._active_measurement_types):
+                    continue
                 path = _path_id(receiver_id, bssid, signal_type)
                 path_info = self._paths.get(path)
                 if not path_info:
                     continue
+                if (signal_type == "csi" and
+                        measurement.frequency_mhz is not None):
+                    previous_frequency = self._path_frequencies.get(path)
+                    if previous_frequency != measurement.frequency_mhz:
+                        self._path_frequencies[path] = (
+                            measurement.frequency_mhz)
+                        frequency_changed = True
                 ts = measurement.timestamp
                 features = self._features_for(
                     path, signal_type, measurement.features, ts)
@@ -243,18 +322,22 @@ class FingerprintManager:
                             "measurement_type": signal_type,
                             "feature_name": feature_name,
                             "value": feature_value,
-                            "path_signature": path_info["path_signature"],
+                            "path_signature": self._current_path_signature(
+                                path, path_info),
                         })
             self._last_values = current
             self._last_times = current_times
             if self.store and self._active_session and rows:
                 self.store.log_fingerprint_features(
                     self._active_session["session_id"], rows)
+            if frequency_changed:
+                self._rebuild_locked()
             self._last_snapshot = self._make_snapshot_locked(current, now)
             return self.snapshot()
 
-    def _features_for(self, path: Tuple[str, str, str], signal_type: str,
-                      source_features: dict, ts: float) -> dict:
+    def _features_for(
+            self, path: Tuple[str, Optional[str], str], signal_type: str,
+            source_features: dict, ts: float) -> dict:
         features = {
             name: float(value)
             for name, value in source_features.items()
@@ -299,7 +382,7 @@ class FingerprintManager:
             records_by_path[(path, row["path_signature"])].append(row)
 
         for path, info in self._paths.items():
-            signature = info["path_signature"]
+            signature = self._current_path_signature(path, info)
             rows = records_by_path.get((path, signature), [])
             has_old = any(
                 old_signature != signature
@@ -320,6 +403,7 @@ class FingerprintManager:
                     "Capture a quiet baseline and labeled room motion.")
             self._path_status[path] = {
                 **info, "status": status, "reason": reason,
+                "frequency_mhz": self._path_frequencies.get(path),
                 "validation_accuracy": (
                     model["accuracy"] if model else None),
             }
@@ -424,7 +508,7 @@ class FingerprintManager:
             "path": _path_id(
                 info["receiver_id"], info["transmitter_bssid"],
                 info["measurement_type"]),
-            "path_signature": info["path_signature"],
+            "path_signature": rows[0]["path_signature"],
             "feature_names": sorted(feature_names),
             "baseline": baseline,
             "scales": scales,
@@ -473,13 +557,43 @@ class FingerprintManager:
 
     def _make_snapshot_locked(self, current, now: Optional[float] = None) -> dict:
         now = time.time() if now is None else float(now)
-        path_statuses = list(self._path_status.values())
-        calibrated = [
+        measurement_types = self._active_measurement_types
+        visible_paths = {
             path for path in self._paths
-            if path in self._models
+            if measurement_types is None or path[2] in measurement_types
+        }
+        if measurement_types is not None and "csi" in measurement_types:
+            csi_paths = [path for path in visible_paths if path[2] == "csi"]
+            receivers = {path[0] for path in csi_paths}
+            for receiver_id in receivers:
+                receiver_path = (receiver_id, None, "csi")
+                transmitter_paths = [
+                    path for path in csi_paths
+                    if path[0] == receiver_id and path[1] is not None
+                ]
+                has_receiver_sample = any(
+                    key[:3] == receiver_path for key in current)
+                sampled_transmitters = {
+                    path for path in transmitter_paths
+                    if any(key[:3] == path for key in current)
+                }
+                if has_receiver_sample or not sampled_transmitters:
+                    visible_paths.difference_update(transmitter_paths)
+                else:
+                    visible_paths.discard(receiver_path)
+                    visible_paths.difference_update(
+                        set(transmitter_paths) - sampled_transmitters)
+        path_statuses = [
+            status for path, status in self._path_status.items()
+            if path in visible_paths
         ]
-        active_path_count = len(self._paths)
-        if calibrated:
+        calibrated = [
+            path for path in visible_paths if path in self._models
+        ]
+        active_path_count = len(visible_paths)
+        if not active_path_count:
+            status = "No active sensing technology"
+        elif calibrated:
             status = (
                 "Calibrated" if len(calibrated) == active_path_count
                 else "Partially Calibrated")
@@ -489,8 +603,13 @@ class FingerprintManager:
             status = "Needs Calibration"
 
         live_paths = []
-        for path, model in self._models.items():
-            if self._paths.get(path, {}).get("path_signature") != model["path_signature"]:
+        active_models = {
+            path: model for path, model in self._models.items()
+            if path in visible_paths
+        }
+        for path, model in active_models.items():
+            info = self._paths.get(path, {})
+            if self._current_path_signature(path, info) != model["path_signature"]:
                 continue
             available = []
             for name in model["feature_names"]:
@@ -563,7 +682,7 @@ class FingerprintManager:
              for item in live_paths),
             default=float("inf"))
         path_coverage = (
-            used_models / len(self._models) if self._models else 0.0)
+            used_models / len(active_models) if active_models else 0.0)
         live_scores = defaultdict(list)
         if (used_models and
                 path_coverage >= _MIN_PATH_COVERAGE):
@@ -603,12 +722,28 @@ class FingerprintManager:
                 max(0.0, now - active_session["started_at"]), 1)
             active_session["minimum_seconds"] = (
                 60 if active_session["activity"] == "MOTION" else 30)
-        complete_sessions = (
+        sessions = (
             self.store.fingerprint_sessions() if self.store else [])
         rooms = sorted({
-            item["room_id"] for item in complete_sessions
+            item["room_id"] for item in sessions
             if item["status"] == "complete" and item["activity"] == "MOTION"
         })
+        training_rooms = {}
+        for item in sessions:
+            training_entry = training_rooms.setdefault(item["room_id"], {
+                "room_id": item["room_id"],
+                "sessions": 0,
+                "activities": set(),
+            })
+            training_entry["sessions"] += 1
+            training_entry["activities"].add(item["activity"])
+        training_rooms = [
+            {
+                **training_entry,
+                "activities": sorted(training_entry["activities"]),
+            }
+            for _room_id, training_entry in sorted(training_rooms.items())
+        ]
         return {
             "status": status,
             "decision": decision,
@@ -641,11 +776,24 @@ class FingerprintManager:
             ],
             "minimum_sessions_per_room": _MIN_SESSIONS_PER_ROOM,
             "rooms": rooms,
+            "training_rooms": training_rooms,
+            "sessions_total": len(sessions),
+            "sessions": [
+                {
+                    "room_id": item["room_id"],
+                    "activity": item["activity"],
+                    "started_at": item["started_at"],
+                    "ended_at": item["ended_at"],
+                    "status": item["status"],
+                }
+                for item in sessions[-50:]
+            ],
             "paths": sorted(
                 path_statuses,
                 key=lambda item: (
                     item.get("receiver_name", item["receiver_id"]),
-                    item["transmitter_bssid"], item["measurement_type"])),
+                    item.get("transmitter_bssid") or "",
+                    item["measurement_type"])),
             "active_session": active_session,
             "message": (
                 "Room localization is independently validated."

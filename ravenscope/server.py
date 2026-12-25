@@ -4,10 +4,10 @@ Serves the single-file dashboard and local JSON/SSE monitoring endpoints:
   GET /                -> dashboard
   GET /api/state       -> current snapshot (JSON)
   GET /api/history     -> recent motion track + events + occupancy heatmap
+  GET /api/alert-history -> recent activity, location, and arm-state transitions
   GET /api/signal-history -> bounded authorized RSSI/CSI history + events
   GET /api/health      -> process health for Uptime Kuma
-  GET /api/motion      -> motion boolean for Uptime Kuma
-  GET /api/monitoring  -> motion state plus authorized AP attribution
+  GET /api/monitoring  -> armed-gated activity state and location estimate
   GET /api/stream      -> Server-Sent Events: live snapshots + discrete events
 
 No framework, no websockets — just http.server + SSE so it runs anywhere Python
@@ -22,6 +22,7 @@ import os
 import queue
 import threading
 import time
+from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
@@ -63,17 +64,34 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(self.engine.get_snapshot()).encode())
         if path == "/api/health":
             return self._send(200, b'{"status":"ok","healthy":true}')
-        if path == "/api/motion":
-            snapshot = self.engine.get_snapshot()
-            state = snapshot["state"]
-            return self._send(200, json.dumps({
-                "motion": state in ("MOTION", "ACTIVE"),
-                "state": state,
-            }).encode())
         if path == "/api/monitoring":
             return self._send(200, json.dumps(self.engine.get_monitoring()).encode())
         if path == "/api/history":
             return self._history()
+        if path == "/api/alert-history":
+            if not self.store:
+                return self._send(
+                    503, b'{"error":"history storage is disabled"}')
+            alerts = []
+            for row in self.store.recent_alert_events(100):
+                ts = float(row["ts"])
+                alerts.append({
+                    "id": row["id"],
+                    "ts": ts,
+                    "timestamp": datetime.fromtimestamp(
+                        ts).astimezone().isoformat(),
+                    "kind": row["kind"],
+                    "detail": row["detail"],
+                    "armed": row["armed"],
+                    "technology": row["technology"],
+                    "receiver_id": row["receiver_id"],
+                    "motion_score": row["motion_score"],
+                    "sources": row["sources"],
+                    "motion_estimated_location": (
+                        row["motion_estimated_location"]),
+                })
+            return self._send(
+                200, json.dumps({"alerts": alerts}).encode("utf-8"))
         if path == "/api/signal-history":
             return self._signal_history()
         if path == "/api/stream":
@@ -84,10 +102,17 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path not in (
                 "/api/control", "/api/sensing-link", "/api/recalibrate",
-                "/api/fingerprint/session"):
+                "/api/fingerprint/session", "/api/fingerprint/reset",
+                "/api/alarm-settings",
+                "/api/bssid", "/api/receiver", "/api/sensing-mode",
+                "/api/sensing-test", "/api/motion-thresholds"):
             return self._send(404, b'{"error":"not found"}')
-        if path == "/api/control" and not self.engine.control_enabled:
-            return self._send(403, b'{"error":"arm control is not configured"}')
+        if (path in (
+                "/api/control", "/api/alarm-settings", "/api/bssid",
+                "/api/receiver", "/api/sensing-mode",
+                "/api/sensing-test", "/api/motion-thresholds") and
+                not self.engine.control_enabled):
+            return self._send(403, b'{"error":"dashboard control is not configured"}')
         if self.control_password:
             authorization = self.headers.get("Authorization", "")
             scheme, separator, supplied = authorization.partition(" ")
@@ -109,6 +134,101 @@ class _Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return self._send(400, b'{"error":"invalid JSON"}')
+        if path == "/api/alarm-settings":
+            try:
+                snapshot = self.engine.set_alarm_settings(payload)
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/motion-thresholds":
+            try:
+                snapshot = self.engine.set_motion_thresholds(payload)
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/bssid":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("bssid"), str) or
+                    type(payload.get("enabled")) is not bool or
+                    set(payload) not in (
+                        {"bssid", "enabled"},
+                        {"receiver_id", "bssid", "enabled"}) or
+                    ("receiver_id" in payload and
+                     not isinstance(payload.get("receiver_id"), str))):
+                return self._send(
+                    400, b'{"error":"body needs bssid, boolean enabled, and optional receiver_id"}')
+            try:
+                snapshot = self.engine.set_bssid_enabled(
+                    payload["bssid"], payload["enabled"],
+                    payload.get("receiver_id"))
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/receiver":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("receiver_id"), str) or
+                    type(payload.get("enabled")) is not bool or
+                    set(payload) != {"receiver_id", "enabled"}):
+                return self._send(
+                    400, b'{"error":"body needs receiver_id and boolean enabled"}')
+            try:
+                snapshot = self.engine.set_receiver_enabled(
+                    payload["receiver_id"], payload["enabled"])
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/sensing-mode":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("mode"), str) or
+                    set(payload) - {"mode", "fallback_priority"} or
+                    ("fallback_priority" in payload and
+                     not isinstance(payload.get("fallback_priority"), str))):
+                return self._send(
+                    400, b'{"error":"body needs a mode and optional fallback_priority"}')
+            try:
+                snapshot = self.engine.set_sensing_mode(
+                    payload["mode"], payload.get("fallback_priority"))
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/sensing-test":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("action"), str) or
+                    set(payload) - {"action", "unavailable"} or
+                    ("unavailable" in payload and
+                     not isinstance(payload.get("unavailable"), str))):
+                return self._send(
+                    400, b'{"error":"body needs action and optional unavailable technology"}')
+            try:
+                snapshot = self.engine.set_diagnostic_simulation(
+                    payload["action"], payload.get("unavailable"))
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
         if path == "/api/sensing-link":
             if (not isinstance(payload, dict) or
                     not isinstance(payload.get("link_id"), str) or
@@ -127,16 +247,37 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(500, json.dumps({"error": str(exc)}).encode())
             return self._send(200, json.dumps(snapshot).encode("utf-8"))
         if path == "/api/recalibrate":
-            if (not isinstance(payload, dict) or
-                    (payload and (
-                        set(payload) != {"bssid"} or
-                        not isinstance(payload.get("bssid"), str)))):
+            if not isinstance(payload, dict):
                 return self._send(
-                    400, b'{"error":"body must be {} or contain one string bssid"}')
+                    400, b'{"error":"body must be an object"}')
             try:
-                snapshot = self.engine.recalibrate(payload.get("bssid"))
+                if not payload:
+                    snapshot = self.engine.recalibrate()
+                elif (set(payload) == {"bssid"} and
+                      isinstance(payload.get("bssid"), str)):
+                    snapshot = self.engine.recalibrate(payload["bssid"])
+                elif (set(payload) == {
+                        "receiver_id", "bssid", "measurement"} and
+                      isinstance(payload.get("receiver_id"), str) and
+                      isinstance(payload.get("bssid"), str) and
+                      isinstance(payload.get("measurement"), str)):
+                    snapshot = self.engine.recalibrate_pair(
+                        payload["receiver_id"], payload["bssid"],
+                        payload["measurement"])
+                elif (set(payload) == {
+                        "receiver_id", "measurement", "attribution_level"} and
+                      isinstance(payload.get("receiver_id"), str) and
+                      payload.get("measurement") == "csi" and
+                      payload.get("attribution_level") == "receiver"):
+                    snapshot = self.engine.recalibrate_pair(
+                        payload["receiver_id"], None, "csi")
+                else:
+                    return self._send(
+                        400, b'{"error":"body must be {}, select an RSSI BSSID, identify an RSSI receiver/BSSID/measurement path, or select receiver-level CSI calibration"}')
             except ValueError as exc:
                 return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
             return self._send(200, json.dumps(snapshot).encode("utf-8"))
         if path == "/api/fingerprint/session":
             if not isinstance(payload, dict) or not isinstance(
@@ -161,6 +302,20 @@ class _Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._send(400, json.dumps({"error": str(exc)}).encode())
             return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/fingerprint/reset":
+            if (not isinstance(payload, dict) or
+                    set(payload) != {"room_id"} or
+                    not isinstance(payload.get("room_id"), str)):
+                return self._send(
+                    400, b'{"error":"body needs only a room_id string"}')
+            try:
+                snapshot = self.engine.reset_fingerprint_room(
+                    payload["room_id"])
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
         if (not isinstance(payload, dict) or
                 type(payload.get("armed")) is not bool or
                 set(payload) != {"armed"}):
@@ -184,17 +339,26 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _history(self):
         secs = 900
+        query = parse_qs(urlsplit(self.path).query, strict_parsing=False)
+        mode = query.get("mode", [None])[0]
+        if mode is not None and mode not in ("rssi", "csi", "hybrid", "none"):
+            return self._send(400, b'{"error":"invalid sensing mode"}')
         out = {"samples": [], "events": [], "occupancy": []}
         if self.store:
-            out["samples"] = [
-                {"ts": ts, "energy": e, "state": s, "z": z}
-                for (ts, e, s, z) in self.store.recent_samples(secs)
-            ]
+            if mode != "none":
+                out["samples"] = [
+                    {"ts": ts, "energy": e, "state": s, "z": z}
+                    for (ts, e, s, z) in self.store.recent_samples(
+                        secs, None if mode is None else mode)
+                ]
             out["events"] = [
                 {"ts": ts, "kind": k, "detail": d}
                 for (ts, k, d) in self.store.recent_events(40)
             ]
-            out["occupancy"] = self.store.occupancy_by_hour(7)
+            out["occupancy"] = (
+                [0.0] * 24 if mode == "none" else
+                self.store.occupancy_by_hour(
+                    7, None if mode is None else mode))
         self._send(200, json.dumps(out).encode())
 
     def _signal_history(self):

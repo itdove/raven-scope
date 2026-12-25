@@ -1,14 +1,17 @@
 # Copy to a private local file and replace all example values.
-# Access points are the independent, authorized transmitter inventory.
+# Access points are the optional authorized transmitter inventory. Native
+# ADR-018-only CSI configurations may leave this section empty.
 # Receivers describe collection hardware and policy; they do not belong to an AP.
-# Sensing links enable a receiver/capability policy. Actual transmitter routes are
-# observed dynamically as (receiver, BSSID, sensing type) measurements.
+# Sensing links enable receiver/capability policy. ADR-018 CSI is receiver-level;
+# RSSI measurements identify their emitter BSSID.
 access_points:
   - id: example-router
     name: "Example router"
     location: "Example installation"
     bssids:
-      - "02:00:00:00:00:01"
+      - bssid: "02:00:00:00:00:01"
+        band: "2.4 GHz"
+        channel: 6
       - "02:00:00:00:00:02"
 
 receivers:
@@ -22,7 +25,7 @@ receivers:
     type: esp32_csi
     location: "Example room"
     node_id: 7
-    # Sender source allowlist is receiver policy, not transmitter authorization.
+    # Source IP allowlist and Node ID are filters, not cryptographic identity.
     allowed_sources:
       - "192.0.2.40/32"
     bind_address: "0.0.0.0"

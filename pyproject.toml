@@ -28,6 +28,7 @@ ruview = ["ruview>=2.0.0a1"]
 
 [project.scripts]
 raven-scope = "ravenscope.cli:main"
+raven-scope-diagnostic = "ravenscope.diagnostic:main"
 
 [project.urls]
 "Homepage" = "https://github.com/tmanish/raven-scope"

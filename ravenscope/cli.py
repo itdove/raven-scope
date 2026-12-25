@@ -25,9 +25,11 @@ from .capture import select_backend
 from .capture.base import NoRssiBackend, normalize_bssid
 from .capture.csi import CsiUdpBackend
 from .capture.ruview_csi import probe as probe_ruview
-from .control import ArmStateStore
+from .control import (
+    AlarmSettingsStore, ArmStateStore, BssidSettingsStore,
+    ReceiverSettingsStore, SensingSettingsStore,
+)
 from .engine import SensingEngine
-from .notify import NtfyNotifier
 from .server import make_server
 from .state import StateConfig
 from .store import Store
@@ -97,9 +99,6 @@ def main(argv=None) -> int:
         "--history-retention-days", type=int, choices=(7, 30, 90), default=30,
         metavar="{7,30,90}",
         help="retain signal, motion, and event history for this many days (default 30)")
-    p.add_argument("--ntfy-url", default=None, metavar="URL",
-                   help=("optional ntfy topic on localhost/private LAN; sends "
-                         "state and configured AP labels only"))
     p.add_argument("--exit-delay", type=float, default=60.0, metavar="SECONDS",
                    help="seconds before motion alarms activate after arming (default 60)")
     p.add_argument(
@@ -107,6 +106,25 @@ def main(argv=None) -> int:
         metavar="PATH",
         help=("private JSON file for persistent arm state "
               "(default ~/.config/ravenscope/arm-state.json)"))
+    p.add_argument(
+        "--alarm-settings", default="~/.config/ravenscope/alarm-settings.json",
+        metavar="PATH",
+        help="private JSON file for sensitivity and confirmation settings")
+    p.add_argument(
+        "--bssid-settings", default="~/.config/ravenscope/bssid-settings.json",
+        metavar="PATH",
+        help="private JSON file for dashboard BSSID enable/disable choices")
+    p.add_argument(
+        "--receiver-settings",
+        default="~/.config/ravenscope/receiver-settings.json",
+        metavar="PATH",
+        help="private JSON file for dashboard receiver enable/disable choices")
+    p.add_argument(
+        "--sensing-settings",
+        default="~/.config/ravenscope/sensing-settings.json",
+        metavar="PATH",
+        help=("private JSON file for sensing mode, technology-specific "
+              "motion thresholds, and per-path baselines"))
     p.add_argument(
         "--host", default="127.0.0.1",
         help=("dashboard listen address; use 0.0.0.0 for all local interfaces "
@@ -142,8 +160,6 @@ def main(argv=None) -> int:
     if args.strict_own_network and not (
             args.allow_bssid or topology):
         p.error("--strict-own-network requires --allow-bssid or --config")
-    if args.ntfy_url and not topology:
-        p.error("--ntfy-url requires --config with AP installation locations")
     if topology and args.allow_ssid:
         p.error("--allow-ssid cannot be combined with --config")
 
@@ -204,7 +220,7 @@ def main(argv=None) -> int:
     }
     linked_csi_receivers = {
         link["receiver"] for link in (topology or {}).get("sensing_links", ())
-        if link["measurement"] == "csi"
+        if link["measurement"] == "csi" and link["enabled"]
     }
     if linked_csi_receivers:
         active_csi_receivers = [
@@ -253,6 +269,10 @@ def main(argv=None) -> int:
         ruview_note=rv.note, ruview_installed=rv.installed,
         topology_config_path=args.config,
         arm_state_store=ArmStateStore(args.arm_state),
+        alarm_settings_store=AlarmSettingsStore(args.alarm_settings),
+        bssid_settings_store=BssidSettingsStore(args.bssid_settings),
+        receiver_settings_store=ReceiverSettingsStore(args.receiver_settings),
+        sensing_settings_store=SensingSettingsStore(args.sensing_settings),
         exit_delay_seconds=args.exit_delay,
         control_enabled=True,
         control_auth_required=bool(control_password),
@@ -271,19 +291,6 @@ def main(argv=None) -> int:
         topology_config=topology or {},
         hybrid_fusion=args.hybrid_fusion,
         hybrid_rssi_weight=args.hybrid_rssi_weight)
-    notifier = None
-    if args.ntfy_url:
-        try:
-            notifier = NtfyNotifier(args.ntfy_url)
-        except ValueError as exc:
-            if store:
-                store.close()
-            if csi_backend:
-                csi_backend.close()
-            backend.close()
-            print(f"  ✗ {exc}", file=sys.stderr)
-            return 2
-        engine.add_listener(notifier)
     engine.start()
 
     if args.headless:
@@ -292,8 +299,6 @@ def main(argv=None) -> int:
         finally:
             if store:
                 store.close()
-            if notifier:
-                notifier.close()
 
     try:
         httpd = make_server(
@@ -303,8 +308,6 @@ def main(argv=None) -> int:
         engine.stop()
         if store:
             store.close()
-        if notifier:
-            notifier.close()
         hint = (
             "the --host address must be assigned to this machine; use "
             "--host 0.0.0.0 to listen on all interfaces"
@@ -335,8 +338,6 @@ def main(argv=None) -> int:
         engine.stop()
         if store:
             store.close()
-        if notifier:
-            notifier.close()
     return 0
 
 

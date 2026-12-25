@@ -37,17 +37,23 @@ def topology(receiver_ids=("receiver-a",), locations=None):
     }
 
 
-def measurement(receiver_id, ts, value):
-    return {
+def measurement(receiver_id, ts, value, signal_type="rssi",
+                frequency_mhz=None):
+    row = {
         "receiver_id": receiver_id,
         "bssid": BSSID,
-        "signal_type": "rssi",
+        "signal_type": signal_type,
         "ts": ts,
         "value": value,
         "quality": 0.8,
         "connected": True,
         "fresh": True,
     }
+    if signal_type == "csi":
+        row["bssid"] = None
+    if frequency_mhz is not None:
+        row["frequency_mhz"] = frequency_mhz
+    return row
 
 
 class FingerprintLifecycleTests(unittest.TestCase):
@@ -216,6 +222,134 @@ class FingerprintLifecycleTests(unittest.TestCase):
         self.assertEqual(
             self.store.fingerprint_sessions()[0]["status"], "incomplete")
         self.assertEqual(self.manager.snapshot()["status"], "Needs Calibration")
+
+    def test_room_reset_removes_only_that_rooms_sessions_and_features(self):
+        self.train_two_rooms()
+        before = self.store.fingerprint_feature_rows()
+        self.assertTrue(before)
+
+        result = self.manager.reset_room("Living Room")
+
+        self.assertEqual(result["last_reset"], {
+            "room_id": "Living Room",
+            "sessions_removed": 2,
+            "features_removed": sum(
+                row["room_id"] == "Living Room" for row in before),
+        })
+        sessions = self.store.fingerprint_sessions()
+        self.assertEqual(
+            {row["room_id"] for row in sessions},
+            {"whole-home", "Kitchen"})
+        self.assertTrue(all(
+            row["room_id"] != "Living Room"
+            for row in self.store.fingerprint_feature_rows()))
+        self.assertEqual(result["status"], "Needs Calibration")
+
+    def test_room_reset_rejects_active_capture_for_that_room(self):
+        self.manager.start_session(
+            "Living Room", "MOTION", now=1000)
+
+        with self.assertRaisesRegex(ValueError, "stop the active capture"):
+            self.manager.reset_room("Living Room")
+
+        self.assertEqual(
+            self.manager.snapshot()["active_session"]["room_id"],
+            "Living Room")
+        self.assertEqual(len(self.store.fingerprint_sessions()), 1)
+
+    def test_csi_frequency_switch_marks_stale_and_reuses_prior_frequency_training(self):
+        self.manager.update_topology({
+            "access_points": [],
+            "receivers": [{
+                "id": "esp-csi", "name": "CSI receiver",
+                "type": "esp32_csi", "node_id": 7,
+                "location": "Hall",
+            }],
+            "sensing_links": [{
+                "id": "csi-link", "receiver": "esp-csi",
+                "measurement": "csi", "enabled": True,
+            }],
+        })
+
+        def capture_csi(room, activity, start, values, frequency, duration):
+            self.manager.start_session(room, activity, now=start)
+            for index, value in enumerate(values):
+                timestamp = start + index
+                self.manager.observe([measurement(
+                    "esp-csi", timestamp, value, signal_type="csi",
+                    frequency_mhz=frequency)], now=timestamp)
+            return self.manager.stop_session(now=start + duration)
+
+        capture_csi(
+            "whole-home", "EMPTY", 1000, [0.05] * 35, 5180, 35)
+        room_a = [0.2, 0.25] * 33
+        room_b = [0.7, 0.75] * 33
+        capture_csi("Living Room", "MOTION", 1100, room_a, 5180, 66)
+        capture_csi("Living Room", "MOTION", 1200, room_a, 5180, 66)
+        capture_csi("Kitchen", "MOTION", 1300, room_b, 5180, 66)
+        capture_csi("Kitchen", "MOTION", 1400, room_b, 5180, 66)
+        self.assertEqual(self.manager.snapshot()["status"], "Calibrated")
+
+        changed = self.manager.observe([measurement(
+            "esp-csi", 1470, None, signal_type="csi",
+            frequency_mhz=5200)], now=1470)
+        self.assertEqual(changed["paths"][0]["status"], "Stale")
+        self.assertEqual(changed["paths"][0]["frequency_mhz"], 5200)
+
+        returned = self.manager.observe([measurement(
+            "esp-csi", 1471, 0.2, signal_type="csi",
+            frequency_mhz=5180)], now=1471)
+        self.assertEqual(returned["paths"][0]["status"], "Calibrated")
+        self.assertEqual(returned["paths"][0]["frequency_mhz"], 5180)
+
+    def test_selected_technology_filters_paths_and_keeps_receiver_csi_unattributed(self):
+        configured = topology()
+        configured["sensing_links"].append({
+            "id": "csi-link",
+            "receiver": "receiver-a",
+            "measurement": "csi",
+            "enabled": True,
+        })
+        manager = FingerprintManager(self.store)
+        manager.update_topology(configured)
+        csi_paths = [
+            path for path in manager._paths.values()
+            if path["measurement_type"] == "csi"
+        ]
+        self.assertEqual(len(csi_paths), 1)
+        self.assertIsNone(csi_paths[0]["transmitter_bssid"])
+        rssi = measurement("receiver-a", 1500, -60.0)
+        csi = {
+            "receiver_id": "receiver-a",
+            "signal_type": "csi",
+            "timestamp": 1500,
+            "value": 0.4,
+            "quality": 0.8,
+            "connected": True,
+            "fresh": True,
+        }
+
+        csi_snapshot = manager.observe(
+            [rssi, csi], now=1500, measurement_types={"csi"})
+        self.assertEqual(
+            {path["measurement_type"] for path in csi_snapshot["paths"]},
+            {"csi"})
+        self.assertEqual(len(csi_snapshot["paths"]), 1)
+        self.assertIsNone(csi_snapshot["paths"][0]["transmitter_bssid"])
+        self.assertEqual(csi_snapshot["runtime_path_count"], 0)
+
+        rssi_snapshot = manager.observe(
+            [rssi, csi], now=1500, measurement_types={"rssi"})
+        self.assertEqual(
+            {path["measurement_type"] for path in rssi_snapshot["paths"]},
+            {"rssi"})
+        self.assertEqual(
+            rssi_snapshot["paths"][0]["transmitter_bssid"], BSSID)
+
+        no_technology = manager.observe(
+            [rssi, csi], now=1500, measurement_types=set())
+        self.assertEqual(no_technology["paths"], [])
+        self.assertEqual(no_technology["status"], "No active sensing technology")
 
 
 if __name__ == "__main__":

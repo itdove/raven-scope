@@ -94,7 +94,7 @@ def load_topology(path: str) -> dict:
 
     config = {key: [] for key in _ROOT_KEYS}
     root_seen = set()
-    section = current = list_field = None
+    section = current = list_field = list_item = None
     current_fields = set()
 
     for number, raw in enumerate(lines, 1):
@@ -130,6 +130,7 @@ def load_topology(path: str) -> dict:
             current_fields = {"id"}
             config[section].append(current)
             list_field = None
+            list_item = None
             continue
 
         if current is None:
@@ -138,8 +139,33 @@ def load_topology(path: str) -> dict:
         if indent == 6 and text.startswith("- "):
             if list_field not in _LIST_FIELDS[section]:
                 raise ValueError(f"line {number}: list item outside a list field")
-            current[list_field].append(
-                _scalar(text[2:], f"line {number} {list_field} item"))
+            item_text = text[2:].strip()
+            key, separator, value = item_text.partition(":")
+            if section == "access_points" and list_field == "bssids" and (
+                    separator and key.strip() == "bssid"):
+                list_item = {
+                    "bssid": _scalar(
+                        value, f"line {number} BSSID item"),
+                }
+                current[list_field].append(list_item)
+            else:
+                current[list_field].append(
+                    _scalar(item_text, f"line {number} {list_field} item"))
+                list_item = None
+            continue
+
+        if (indent == 8 and section == "access_points" and
+                list_field == "bssids" and isinstance(list_item, dict)):
+            key, separator, value = text.partition(":")
+            key = key.strip()
+            if not separator or key not in (
+                    "label", "band", "channel"):
+                raise ValueError(
+                    f"line {number}: unsupported BSSID metadata field {key!r}")
+            if key in list_item:
+                raise ValueError(
+                    f"line {number}: duplicate BSSID metadata field {key!r}")
+            list_item[key] = value.strip()
             continue
 
         if indent == 4:
@@ -168,8 +194,10 @@ def load_topology(path: str) -> dict:
                         f"line {number}: use an indented list under {key!r}")
                 current[key] = []
                 list_field = key
+                list_item = None
             else:
                 list_field = None
+                list_item = None
                 current[key] = value.strip()
             continue
 
@@ -181,8 +209,6 @@ def load_topology(path: str) -> dict:
 
     aps, receivers, links = (
         config["access_points"], config["receivers"], config["sensing_links"])
-    if not aps:
-        raise ValueError("'access_points' must contain at least one transmitter")
     if not receivers:
         raise ValueError("'receivers' must contain at least one receiver")
     if not links:
@@ -206,13 +232,34 @@ def load_topology(path: str) -> dict:
         ap["name"] = _scalar(ap["name"], "access point name")
         ap["location"] = _scalar(ap["location"], "access point location")
         normalized = []
+        bssid_metadata = {}
         for value in ap["bssids"]:
-            bssid = normalize_bssid(value)
+            if isinstance(value, dict):
+                if set(value) - {
+                        "bssid", "label", "band", "channel"}:
+                    raise ValueError("unsupported BSSID metadata field")
+                if "bssid" not in value:
+                    raise ValueError(
+                        f"access point {ap['id']!r} BSSID entry requires bssid")
+                bssid = normalize_bssid(
+                    _scalar(value["bssid"], "BSSID"))
+                metadata = {}
+                for key in ("label", "band"):
+                    if key in value:
+                        metadata[key] = _scalar(value[key], f"BSSID {key}")
+                if "channel" in value:
+                    metadata["channel"] = _as_int(
+                        value["channel"], "BSSID channel", 1, 233)
+                if metadata:
+                    bssid_metadata[bssid] = metadata
+            else:
+                bssid = normalize_bssid(value)
             if bssid in bssid_to_ap:
                 raise ValueError(f"BSSID {bssid} is assigned more than once")
             bssid_to_ap[bssid] = ap["id"]
             normalized.append(bssid)
         ap["bssids"] = tuple(normalized)
+        ap["bssid_metadata"] = bssid_metadata
         ap_by_id[ap["id"]] = ap
 
     receiver_by_id = {}
@@ -304,6 +351,9 @@ def load_topology(path: str) -> dict:
         measurement = _scalar(link["measurement"], "sensing-link measurement").lower()
         if measurement not in ("rssi", "csi"):
             raise ValueError("sensing-link measurement must be rssi or csi")
+        if measurement == "rssi" and not aps:
+            raise ValueError(
+                "RSSI sensing links require at least one authorized access point")
         receiver_type = receiver_by_id[receiver_id]["type"]
         if ((measurement == "rssi" and receiver_type != "linux_wifi") or
                 (measurement == "csi" and receiver_type != "esp32_csi")):
@@ -356,8 +406,21 @@ def save_topology(path: str, config: dict) -> None:
                     f"    location: {json.dumps(record['location'], ensure_ascii=False)}",
                     "    bssids:",
                 ])
-                lines.extend(f"      - {json.dumps(bssid)}"
-                             for bssid in record["bssids"])
+                metadata_by_bssid = record.get("bssid_metadata", {})
+                for bssid in record["bssids"]:
+                    metadata = metadata_by_bssid.get(bssid, {})
+                    if not metadata:
+                        lines.append(f"      - {json.dumps(bssid)}")
+                        continue
+                    lines.append(f"      - bssid: {json.dumps(bssid)}")
+                    for key in ("label", "band", "channel"):
+                        if key not in metadata:
+                            continue
+                        value = metadata[key]
+                        rendered = (
+                            json.dumps(value, ensure_ascii=False)
+                            if isinstance(value, str) else str(value))
+                        lines.append(f"        {key}: {rendered}")
             elif section == "receivers":
                 for key in ("name", "type", "location"):
                     lines.append(

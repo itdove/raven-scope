@@ -1,0 +1,188 @@
+# Alarm and Uptime Kuma guide
+
+RavenScope provides local arm/disarm control, a confirmed alarm status, and a
+small monitor-facing activity API. It does **not** send notifications itself;
+Uptime Kuma or another external monitor owns notification delivery.
+
+## What the states mean
+
+The room detector classifies observations as `EMPTY`, `STILL`, `MOTION`, or
+`ACTIVE`. The separate monitor-facing endpoint is:
+
+```text
+GET /api/monitoring
+```
+
+Example while armed and moving in a confidently localized room:
+
+```json
+{
+  "armed": true,
+  "monitor_state": "MOTION",
+  "motion_estimated_location": "Kitchen"
+}
+```
+
+That is the entire `/api/monitoring` response shape. The endpoint does not
+return the larger `/api/state` snapshot or a field named `activity_state`;
+consumers should use `monitor_state`. `alarm_active` is internal and is not
+included in this response.
+
+While disarmed, the endpoint returns `monitor_state: "DISARMED"` and
+`motion_estimated_location: null`. The location is also `null` unless the
+monitor is armed, `monitor_state` is `MOTION` or `ACTIVE`, and the fingerprint
+localizer has a confident room estimate. `null` means “not available”; it is
+not an empty string or a room named Unknown.
+
+While armed, `monitor_state` uses the highest qualified tier in the rolling
+window: `ACTIVE` before `MOTION`, then `STILL` and `EMPTY`. The window duration
+and minimum sample count use `motion_confirmation_seconds` (default 3 seconds)
+and `motion_confirmation_peaks` (default 3, allowed 1–100). Here a peak for
+the monitor-facing state means a discrete room-state sample. The sensor alarm
+confirmation is separate: RSSI keeps its consecutive fresh per-path policy;
+CSI uses distinct qualifying observations distributed across the window plus
+an evidence requirement. Hybrid evaluates each technology separately; it does
+not combine RSSI and CSI confirmation evidence. If a higher raw activity tier
+does not reach the minimum sample count, `MOTION`/`ACTIVE` falls back to
+`STILL`; raw `STILL` or `EMPTY` can be reported without waiting for that count.
+
+In the dashboard’s **Alarm trigger confirmation** settings, sensitivity maps
+Low to the `ACTIVE` boundary, Medium to `MOTION`, and High to `STILL`. The
+window and peak count can be updated through:
+
+```http
+POST /api/alarm-settings
+Content-Type: application/json
+
+{"sensitivity":"medium","motion_confirmation_seconds":30,"motion_confirmation_peaks":3}
+```
+
+This endpoint uses the configured optional Bearer control password.
+
+`alarm_active` is RavenScope’s internal confirmed-alarm status. It requires
+arming, the configured exit delay to expire, and sensor confirmation. The
+monitor-facing state is not suppressed during the exit delay, so an external
+activity monitor can report movement before `alarm_active` becomes true.
+
+## Arming and checking the API
+
+The dashboard Arm/Disarm control calls `POST /api/control`. The default exit
+delay is 60 seconds; it can be changed with `--exit-delay SECONDS`. Arm state
+is persisted in `~/.config/ravenscope/arm-state.json` (or the path supplied by
+`--arm-state`).
+
+Arm from the local machine:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8731/api/control \
+  -H 'Content-Type: application/json' \
+  -d '{"armed":true}'
+```
+
+If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add:
+
+```bash
+-H "Authorization: Bearer $RAVENSCOPE_CONTROL_PASSWORD"
+```
+
+The control password is sent over HTTP unless RavenScope is placed behind an
+HTTPS reverse proxy; use a trusted network and do not expose the control API
+directly to the public internet.
+
+Read the exact values an external monitor sees with:
+
+```bash
+curl -sS http://127.0.0.1:8731/api/monitoring
+```
+
+This endpoint is read-only. RavenScope has no API that fabricates motion or a
+room location; a real sensor observation and a trained room model are needed.
+`GET /api/health` is independent of arm state and can be monitored separately
+to detect whether the RavenScope process is running.
+
+## Uptime Kuma activity monitor
+
+Create an **HTTP(s) - JSON Query** monitor:
+
+- **URL:** `http://<RavenScope-host>:8731/api/monitoring`
+- **JSON Query:**
+  ```text
+  $.monitor_state != "MOTION" and $.monitor_state != "ACTIVE"
+  ```
+- **Operator:** `==`
+- **Expected value:** `true`
+
+This makes Kuma **Down** for `MOTION` or `ACTIVE`; it stays **Up** for
+`EMPTY`, `STILL`, `DISARMED`, and other non-motion/unavailable statuses. Set
+the notification to alert on **Down**. Enable **Up** notifications too if you
+want a recovery message when motion clears or RavenScope is disarmed.
+
+Use a polling interval compatible with the configured rolling window. For a
+30-second window, 20 seconds is a practical Kuma interval; avoid polling more
+frequently than Kuma recommends.
+
+This rule is activity-only. It does not report sensor health: add a separate
+monitor for `/api/health` if process availability matters. Location changes
+while Kuma is already Down do not create another Down transition; RavenScope
+records those changes in `/api/alert-history`.
+
+Because `/api/health` only checks that the process responds, optionally create
+a second JSON Query monitor if you want an alert for unavailable sensing:
+
+```text
+$.monitor_state == "UNKNOWN" or $.monitor_state == "DEGRADED" or $.monitor_state == "CALIBRATING"
+```
+
+Compare that query to `true`. It remains Up while RavenScope is disarmed, since
+the activity endpoint then reports `DISARMED`.
+
+### Notification templates
+
+The templates below assume your Kuma version exposes the saved response as
+`heartbeatJSON.response.requestJSON`. Enable **Save HTTP Success Response for
+Notifications** on the monitor.
+
+**Subject**
+
+```liquid
+{{ monitorJSON.name }}: {{ heartbeatJSON.response.requestJSON.monitor_state | default: "UNKNOWN" }}{% if heartbeatJSON.response.requestJSON.motion_estimated_location %} — {{ heartbeatJSON.response.requestJSON.motion_estimated_location }}{% endif %}
+```
+
+**Message**
+
+```liquid
+{% assign response = heartbeatJSON.response.requestJSON %}
+{{ monitorJSON.name }} — {{ status }}
+
+State: {{ response.monitor_state | default: "UNKNOWN" }}
+{% if response.motion_estimated_location %}
+Estimated location: {{ response.motion_estimated_location }}
+{% else %}
+Estimated location: Unknown
+{% endif %}
+Armed: {{ response.armed }}
+URL: {{ hostnameOrURL }}
+```
+
+The message displays `Unknown` for a `null` estimate. Kuma sends notifications
+on monitor status changes, not every changed JSON field, so a room change while
+the monitor remains Down appears in RavenScope history but may not produce a
+new Kuma notification.
+
+## Activity and location history
+
+`GET /api/alert-history` returns up to 100 recent retained activity-state,
+location, and arm/disarm events. Activity transitions include the location
+estimate at that time. Location changes are separate `location_transition`
+events, including when a previous estimate becomes unavailable. The dashboard’s
+Activity & Arm History view shows those estimates. If storage is disabled with
+`--no-store`, the endpoint returns `503` and history is unavailable.
+
+This history uses the normal event retention period: 30 days by default, or
+7/30/90 days via `--history-retention-days`. Fingerprint training captures are
+separate from event history and remain until reset. Use the Rooms tab’s
+room-scoped reset control to delete all training captures for one room label.
+Resetting a label that includes an `EMPTY` baseline can affect localization
+for other rooms. CSI training is frequency-specific: earlier frequency
+training is retained and reused if the ESP switches back; an untrained
+frequency needs new captures.

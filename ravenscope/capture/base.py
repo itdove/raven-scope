@@ -123,18 +123,21 @@ class ReceiverMeasurement:
     """Transport-independent measurement from one authorized sensing path."""
 
     receiver_id: str
-    transmitter_bssid: str
+    transmitter_bssid: Optional[str]
     measurement_type: str
     timestamp: float
     features: Dict[str, float]
     connected: bool = True
     fresh: bool = True
+    frequency_mhz: Optional[int] = None
 
     def __post_init__(self):
         if not self.receiver_id:
             raise ValueError("measurement receiver_id must not be empty")
         object.__setattr__(
-            self, "transmitter_bssid", normalize_bssid(self.transmitter_bssid))
+            self, "transmitter_bssid",
+            normalize_bssid(self.transmitter_bssid)
+            if self.transmitter_bssid else None)
         if self.measurement_type not in ("rssi", "csi"):
             raise ValueError("measurement_type must be rssi or csi")
         timestamp = float(self.timestamp)
@@ -147,18 +150,33 @@ class ReceiverMeasurement:
             if name and math.isfinite(value):
                 normalized[str(name)] = value
         object.__setattr__(self, "features", normalized)
+        frequency = self.frequency_mhz
+        if frequency is not None:
+            try:
+                frequency_value = (
+                    float("nan") if isinstance(frequency, bool)
+                    else float(frequency))
+            except (TypeError, ValueError, OverflowError):
+                frequency_value = float("nan")
+            if math.isfinite(frequency_value) and frequency_value > 0:
+                object.__setattr__(
+                    self, "frequency_mhz", int(round(frequency_value)))
+            else:
+                object.__setattr__(self, "frequency_mhz", None)
 
     @classmethod
     def from_mapping(cls, row: Mapping):
         signal_type = str(row.get("signal_type", ""))
+        features = {}
         try:
             value = float(row["value"])
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("measurement requires a numeric value") from exc
-        features = {
-            ("rssi_dbm" if signal_type == "rssi" else
-             "motion_score"): value
-        }
+        except (KeyError, TypeError, ValueError, OverflowError):
+            if row.get("frequency_mhz") is None:
+                raise ValueError(
+                    "measurement requires a numeric value or radio frequency")
+        else:
+            features[("rssi_dbm" if signal_type == "rssi" else
+                      "motion_score")] = value
         quality = row.get("quality")
         if quality is not None:
             features["signal_quality"] = quality
@@ -166,13 +184,14 @@ class ReceiverMeasurement:
             features["rssi_baseline"] = row["baseline"]
         return cls(
             receiver_id=str(row.get("receiver_id", "")),
-            transmitter_bssid=str(
-                row.get("transmitter_bssid") or row.get("bssid") or ""),
+            transmitter_bssid=(
+                row.get("transmitter_bssid") or row.get("bssid") or None),
             measurement_type=signal_type,
             timestamp=row.get("timestamp", row.get("ts")),
             features=features,
             connected=row.get("connected", True) is not False,
             fresh=row.get("fresh", True) is not False,
+            frequency_mhz=row.get("frequency_mhz"),
         )
 
 

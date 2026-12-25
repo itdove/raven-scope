@@ -11,14 +11,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
-from .base import CaptureBackend, normalize_bssid
+from .base import CaptureBackend
 
 _CSI_MAGIC = 0xC5110001
 _CSI_HEADER = struct.Struct("<IBBHIIbbBB")
-_ENVELOPE_MAGIC = b"RSC1"
-_ENVELOPE_VERSION = 1
-_ENVELOPE_SOURCE_MAC_PRESENT = 1
-_CSI_ENVELOPE = struct.Struct("<4sBB6sH")
 _CSI_FIRST_WORD_SANITIZED = 1 << 5
 _MAX_SUBCARRIERS = 512
 _MAX_ANTENNAS = 4
@@ -35,7 +31,6 @@ class CsiFrame:
     noise_floor_dbm: int
     flags: int
     amplitudes: Tuple[float, ...]
-    transmitter_mac: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +50,11 @@ class CsiObservation:
     error: str = ""
     node_health: dict = field(default_factory=dict)
     measurements: list = field(default_factory=list)
+    datagrams_received: int = 0
+    protocol_valid_frames: int = 0
+    malformed_csi_datagrams: int = 0
+    unsupported_datagrams: int = 0
+    rejected_frames: dict = field(default_factory=dict)
 
 
 class _NodeCalibration:
@@ -72,13 +72,18 @@ class _NodeCalibration:
         self.last_seen = 0.0
         self.subcarriers = 0
         self.frames = 0
+        self.frequency_mhz = None
+        self.rssi_dbm = None
 
-    def push(self, frame: CsiFrame, now: float) -> None:
+    def push(self, frame: CsiFrame, now: float,
+             update_calibration: bool = True) -> None:
         # Log-amplitude changes are scale-independent and less sensitive to
         # receiver gain than raw I/Q magnitude differences.
         current = tuple(math.log1p(value) for value in frame.amplitudes)
         self.last_seen = now
         self.subcarriers = frame.subcarriers
+        self.frequency_mhz = frame.frequency_mhz
+        self.rssi_dbm = frame.rssi_dbm
         self.frames += 1
         snr = max(0.0, float(frame.rssi_dbm - frame.noise_floor_dbm))
         self.signal_quality = min(1.0, snr / 40.0)
@@ -93,13 +98,14 @@ class _NodeCalibration:
 
         elapsed = now - self.started_at
         if not self.calibrated:
-            self.noise_samples.append(delta)
-            if len(self.noise_samples) > 2048:
-                self.noise_samples.pop(0)
-            if elapsed >= self.calibration_seconds and len(self.noise_samples) >= 5:
-                self.noise_floor = max(
-                    statistics.median(self.noise_samples), 0.001)
-                self.calibrated = True
+            if update_calibration:
+                self.noise_samples.append(delta)
+                if len(self.noise_samples) > 2048:
+                    self.noise_samples.pop(0)
+                if elapsed >= self.calibration_seconds and len(self.noise_samples) >= 5:
+                    self.noise_floor = max(
+                        statistics.median(self.noise_samples), 0.001)
+                    self.calibrated = True
             self.motion_score = 0.0
             return
 
@@ -108,8 +114,16 @@ class _NodeCalibration:
         self.motion_score = max(0.0, min(1.0, (delta - threshold) / (floor * 8 + 0.02)))
         # Slowly adapt only to low-activity frames, so sustained movement does
         # not quickly become the new baseline.
-        if delta < threshold:
+        if update_calibration and delta < threshold:
             self.noise_floor = floor * 0.995 + delta * 0.005
+
+    def restore(self, noise_floor: float) -> None:
+        """Restore a completed baseline without restoring transient evidence."""
+        if not math.isfinite(noise_floor) or noise_floor < 0:
+            raise ValueError("CSI noise floor must be finite and non-negative")
+        self.noise_floor = max(float(noise_floor), 0.001)
+        self.calibrated = True
+        self.started_at = time.monotonic()
 
 
 class CsiUdpBackend(CaptureBackend):
@@ -139,15 +153,25 @@ class CsiUdpBackend(CaptureBackend):
         self.stale_after = max(0.5, float(stale_after))
         self._socket = None
         self._error = ""
-        self._nodes: Dict[tuple, _NodeCalibration] = {}
+        self._nodes: Dict[int, _NodeCalibration] = {}
         self._last_sequences: Dict[int, int] = {}
         self._last_sequence_at: Dict[int, float] = {}
         self._last_valid_at = None
         self._accepted_frames = 0
+        self._datagrams_received = 0
+        self._protocol_valid_frames = 0
+        self._malformed_csi_datagrams = 0
+        self._unsupported_datagrams = 0
+        self._rejected_frames = {
+            "node_id": 0,
+            "source_ip": 0,
+            "sequence": 0,
+        }
         self._last_fresh = False
         self._fresh_node_ids = set()
         self._fresh_measurement_keys = set()
-        self.allowed_bssids = set()
+        self._persisted_calibrations = {}
+        self.calibration_frozen = False
 
         if not self.allow_node_ids:
             self._error = "configure an enabled esp32_csi receiver and sensing link"
@@ -164,32 +188,12 @@ class CsiUdpBackend(CaptureBackend):
 
     @staticmethod
     def parse_frame(data: bytes) -> CsiFrame:
-        """Parse raw ADR-018 or an RSC1 envelope around an unchanged frame.
-
-        Raw ADR-018 stays parseable for protocol compatibility but has no
-        transmitter identity. The receiver rejects it as a measurement.
-        """
-        transmitter_mac = None
-        payload = data
-        if data.startswith(_ENVELOPE_MAGIC):
-            if len(data) < _CSI_ENVELOPE.size:
-                raise ValueError("short RavenScope CSI envelope")
-            magic, version, flags, mac, payload_size = _CSI_ENVELOPE.unpack_from(data)
-            if magic != _ENVELOPE_MAGIC or version != _ENVELOPE_VERSION:
-                raise ValueError("unsupported RavenScope CSI envelope version")
-            if flags != _ENVELOPE_SOURCE_MAC_PRESENT:
-                raise ValueError("CSI envelope must identify the source MAC")
-            if payload_size != len(data) - _CSI_ENVELOPE.size:
-                raise ValueError("CSI envelope payload size does not match")
-            if mac == b"\x00" * 6 or mac[0] & 1:
-                raise ValueError("CSI envelope source MAC is not a unicast transmitter")
-            transmitter_mac = ":".join(f"{octet:02X}" for octet in mac)
-            payload = data[_CSI_ENVELOPE.size:]
-        return CsiUdpBackend._parse_adr018(payload, transmitter_mac)
+        """Parse one complete, unmodified ADR-018 frame."""
+        return CsiUdpBackend._parse_adr018(data)
 
     @staticmethod
-    def _parse_adr018(data: bytes, transmitter_mac=None) -> CsiFrame:
-        """Parse one complete, unchanged ADR-018 frame."""
+    def _parse_adr018(data: bytes) -> CsiFrame:
+        """Parse one complete, unmodified ADR-018 frame."""
         if len(data) < _CSI_HEADER.size:
             raise ValueError("short CSI frame")
         (magic, node_id, antennas, subcarriers, frequency_mhz, sequence,
@@ -200,6 +204,8 @@ class CsiUdpBackend(CaptureBackend):
             raise ValueError("invalid CSI antenna count")
         if not 16 <= subcarriers <= _MAX_SUBCARRIERS:
             raise ValueError("invalid CSI subcarrier count")
+        if frequency_mhz and not 2300 <= frequency_mhz <= 7125:
+            raise ValueError("invalid CSI frequency")
         expected = _CSI_HEADER.size + antennas * subcarriers * 2
         if len(data) != expected:
             raise ValueError("CSI frame size does not match its header")
@@ -219,27 +225,14 @@ class CsiUdpBackend(CaptureBackend):
             node_id=node_id, antennas=antennas, subcarriers=subcarriers,
             frequency_mhz=frequency_mhz, sequence=sequence,
             rssi_dbm=rssi_dbm, noise_floor_dbm=noise_floor_dbm,
-            flags=flags, amplitudes=tuple(amplitudes),
-            transmitter_mac=transmitter_mac)
-
-    @staticmethod
-    def envelope_frame(adr018_frame: bytes, transmitter_mac: str) -> bytes:
-        """Wrap an existing ADR-018 datagram without changing its payload."""
-        try:
-            octets = bytes(int(value, 16) for value in transmitter_mac.split(":"))
-        except (AttributeError, TypeError, ValueError) as exc:
-            raise ValueError("transmitter_mac must be a colon-separated MAC") from exc
-        if (len(octets) != 6 or octets == b"\x00" * 6 or octets[0] & 1):
-            raise ValueError("transmitter_mac must be a unicast MAC")
-        if not isinstance(adr018_frame, bytes) or len(adr018_frame) > 65535:
-            raise ValueError("ADR-018 payload is invalid or too large")
-        return (_CSI_ENVELOPE.pack(
-            _ENVELOPE_MAGIC, _ENVELOPE_VERSION,
-            _ENVELOPE_SOURCE_MAC_PRESENT, octets, len(adr018_frame)) +
-            adr018_frame)
+            flags=flags, amplitudes=tuple(amplitudes))
 
     def available(self) -> bool:
         return self._socket is not None
+
+    def set_calibration_frozen(self, frozen: bool) -> None:
+        """Pause baseline learning during diagnostic-only outage simulation."""
+        self.calibration_frozen = bool(frozen)
 
     def _normalize_node_configurations(self, configurations):
         normalized = {}
@@ -276,22 +269,14 @@ class CsiUdpBackend(CaptureBackend):
             ip.version == net.version and ip in net
             for net in definition["allowed_sources"])
 
-    def set_node_configurations(self, configurations,
-                                allowed_bssids=None) -> None:
-        """Replace receiver policies and the independent AP BSSID allowlist."""
+    def set_node_configurations(self, configurations) -> None:
+        """Replace the configured receiver-node policies."""
         previous = self.node_configurations
         normalized = self._normalize_node_configurations(configurations)
-        try:
-            bssids = {
-                normalize_bssid(bssid) for bssid in (allowed_bssids or ())
-            }
-        except ValueError as exc:
-            raise ValueError(f"invalid authorized AP BSSID: {exc}") from exc
-        if normalized == previous and bssids == self.allowed_bssids:
+        if normalized == previous:
             return
         self.node_configurations = normalized
         self.allow_node_ids = set(normalized)
-        self.allowed_bssids = bssids
         if not normalized:
             self._error = "configure an enabled esp32_csi sensing policy"
         elif self._socket is not None:
@@ -299,8 +284,7 @@ class CsiUdpBackend(CaptureBackend):
         self.reset_freshness()
         self._nodes = {
             key: node for key, node in self._nodes.items()
-            if key[0] in normalized and key[1] in bssids and
-            previous.get(key[0]) == normalized.get(key[0])
+            if key in normalized and previous.get(key) == normalized.get(key)
         }
         self._last_sequences = {
             node_id: sequence for node_id, sequence in self._last_sequences.items()
@@ -325,14 +309,22 @@ class CsiUdpBackend(CaptureBackend):
                 except OSError as exc:
                     self._error = f"CSI UDP receive failed: {exc}"
                     break
+                self._datagrams_received += 1
                 try:
                     frame = self.parse_frame(data)
                 except ValueError:
+                    if (len(data) >= 4 and
+                            struct.unpack_from("<I", data)[0] == _CSI_MAGIC):
+                        self._malformed_csi_datagrams += 1
+                    else:
+                        self._unsupported_datagrams += 1
                     continue
-                if (frame.node_id not in self.allow_node_ids or
-                        not self._source_allowed(source[0], frame.node_id) or
-                        not frame.transmitter_mac or
-                        frame.transmitter_mac not in self.allowed_bssids):
+                self._protocol_valid_frames += 1
+                if frame.node_id not in self.allow_node_ids:
+                    self._rejected_frames["node_id"] += 1
+                    continue
+                if not self._source_allowed(source[0], frame.node_id):
+                    self._rejected_frames["source_ip"] += 1
                     continue
                 now = time.monotonic()
                 previous = self._last_sequences.get(frame.node_id)
@@ -344,18 +336,26 @@ class CsiUdpBackend(CaptureBackend):
                         > self.stale_after)
                     if distance == 0 or (
                         distance >= 0x80000000 and not rebooted):
+                        self._rejected_frames["sequence"] += 1
                         continue
                 if rebooted and previous is not None:
-                    for key in [key for key in self._nodes if key[0] == frame.node_id]:
-                        self._nodes.pop(key, None)
+                    self._nodes.pop(frame.node_id, None)
                 self._last_sequences[frame.node_id] = frame.sequence
                 self._last_sequence_at[frame.node_id] = now
-                measurement_key = (frame.node_id, frame.transmitter_mac)
-                node = self._nodes.setdefault(
-                    measurement_key, _NodeCalibration(
+                measurement_key = frame.node_id
+                node = self._nodes.get(measurement_key)
+                if node is None:
+                    node = _NodeCalibration(
                         self.node_configurations[frame.node_id][
-                            "calibration_seconds"]))
-                node.push(frame, now)
+                            "calibration_seconds"])
+                    saved_floor = self._persisted_calibrations.pop(
+                        measurement_key, None)
+                    if saved_floor is not None:
+                        node.restore(saved_floor)
+                    self._nodes[measurement_key] = node
+                node.push(
+                    frame, now,
+                    update_calibration=not self.calibration_frozen)
                 self._error = ""
                 self._last_valid_at = time.monotonic()
                 self._accepted_frames += 1
@@ -374,13 +374,14 @@ class CsiUdpBackend(CaptureBackend):
         calibrated = connected and all(node.calibrated for _key, node in active)
         node_health = {}
         measurements = []
-        for (node_id, transmitter_mac), node in self._nodes.items():
+        for node_id, node in self._nodes.items():
             node_age = max(0.0, now - node.last_seen)
             node_connected = node_age <= self.stale_after
-            measurement_key = (node_id, transmitter_mac)
+            measurement_key = node_id
             row = {
                 "node_id": node_id,
-                "transmitter_mac": transmitter_mac,
+                "protocol": "ADR-018",
+                "attribution_level": "receiver",
                 "fresh": measurement_key in self._fresh_measurement_keys,
                 "connected": node_connected,
                 "calibrated": node_connected and node.calibrated,
@@ -396,6 +397,9 @@ class CsiUdpBackend(CaptureBackend):
                 "sample_age": node_age if node_connected else None,
                 "sample_time": node.last_seen if node_connected else None,
                 "subcarriers": node.subcarriers if node_connected else 0,
+                "frequency_mhz": (
+                    node.frequency_mhz if node_connected else None),
+                "rssi_dbm": node.rssi_dbm if node_connected else None,
             }
             measurements.append(row)
             aggregate = node_health.setdefault(node_id, {
@@ -447,7 +451,12 @@ class CsiUdpBackend(CaptureBackend):
             accepted_frames=self._accepted_frames,
             calibration_remaining=calibration_remaining,
             error=self._error, node_health=node_health,
-            measurements=measurements)
+            measurements=measurements,
+            datagrams_received=self._datagrams_received,
+            protocol_valid_frames=self._protocol_valid_frames,
+            malformed_csi_datagrams=self._malformed_csi_datagrams,
+            unsupported_datagrams=self._unsupported_datagrams,
+            rejected_frames=dict(self._rejected_frames))
 
     def close(self) -> None:
         if self._socket is not None:
@@ -472,11 +481,31 @@ class CsiUdpBackend(CaptureBackend):
         """Discard CSI noise floors so the next frames establish a new baseline."""
         self.reset_freshness()
         self._nodes.clear()
+        self._persisted_calibrations.clear()
         if self._socket is not None:
             self._error = ""
 
-    def reset_measurement(self, node_id: int, transmitter_bssid: str) -> None:
-        """Reset one node/transmitter calibration without affecting other routes."""
-        key = (int(node_id), str(transmitter_bssid).strip().upper())
+    def restore_measurement(self, node_id: int, noise_floor: float) -> None:
+        """Restore a receiver-level baseline on its next frame."""
+        key = int(node_id)
+        if key not in self.allow_node_ids:
+            return
+        if key in self._nodes:
+            self._nodes[key].restore(float(noise_floor))
+        else:
+            self._persisted_calibrations[key] = float(noise_floor)
+
+    def export_calibrations(self) -> dict:
+        """Return completed receiver-level baselines, not transient data."""
+        return {
+            key: node.noise_floor
+            for key, node in self._nodes.items()
+            if node.calibrated and key in self.allow_node_ids
+        }
+
+    def reset_measurement(self, node_id: int) -> None:
+        """Reset one receiver-level CSI calibration."""
+        key = int(node_id)
         self._nodes.pop(key, None)
+        getattr(self, "_persisted_calibrations", {}).pop(key, None)
         self._fresh_measurement_keys.discard(key)
