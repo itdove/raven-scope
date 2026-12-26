@@ -139,6 +139,38 @@ Add **Show Result** after it to display `armed`, `monitor_state`, and
 `motion_estimated_location`. It shows the status when tapped; it does not run
 continuously or send a notification when the state changes.
 
+### Android home-screen shortcuts
+
+On Android, the open-source [HTTP Shortcuts app](https://http-shortcuts.rmy.ch/)
+can send HTTP requests and place shortcuts on the home screen as widgets. The
+steps below follow the app's documented regular HTTP shortcut features; they
+have not been tested on an Android device, so exact screen labels may vary.
+
+Create a regular HTTP shortcut for each action:
+
+| Shortcut | Method and URL | Request body |
+|---|---|---|
+| Arm RavenScope | `POST http://<RavenScope-LAN-IP>:8731/api/control` | `{"armed":true}` |
+| Disarm RavenScope | `POST http://<RavenScope-LAN-IP>:8731/api/control` | `{"armed":false}` |
+| RavenScope Status | `GET http://<RavenScope-LAN-IP>:8731/api/monitoring` | None |
+
+For the Arm and Disarm requests, set the content type to `application/json`.
+If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add the header
+`Authorization: Bearer <your-control-password>` to those POST shortcuts. The
+POST response contains the updated snapshot, including `armed`; configure the
+app to display that response or extract and display just `armed`. The Status
+shortcut is read-only and returns `armed`, `monitor_state`, and
+`motion_estimated_location`.
+
+Add each shortcut to a home-screen widget using the app's widget flow. These
+buttons run only when tapped; background notifications still need a separate
+monitor or automation. The phone must be able to reach RavenScope on a trusted
+LAN; if RavenScope is bound to localhost only, start it with a LAN-accessible
+host such as `--host 0.0.0.0` and use its LAN IP. Do not port-forward the API to
+the internet. The monitoring GET endpoint does not use the control password,
+and the control password is sent over HTTP unless RavenScope is behind an HTTPS
+reverse proxy.
+
 ### Monitoring arm/disarm status
 
 `GET /api/monitoring` returns the current `armed` Boolean as well as the
