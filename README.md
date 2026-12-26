@@ -315,14 +315,14 @@ The self-contained dashboard has seven keyboard-accessible tabs under a persiste
 | **Rooms** | Current fingerprint-localization decision and validation readiness, plus explicit labeled capture controls, saved session history, and room-scoped training reset controls. Captures are separate from live predictions; predictions are never turned into training observations. |
 | **Sensors** | A compact card per physical receiver with one availability switch, technology, location/interface or node ID, connection/freshness/calibration status, and contribution or fallback-standby state. **Illuminator measurements** show separate RSSI motion and CSI motion/quality meters. **Advanced Sensor Configuration** has one pane per receiver: RSSI emitters can be toggled for that receiver, while CSI panes show on-channel emitter candidates without claiming CSI attribution or offering per-emitter controls. Sensing mode is shown separately because it selects detection strategy rather than turning hardware on/off. |
 | **Calibration** | RSSI receiver–BSSID paths plus receiver-level ADR-018 CSI paths, grouped by technology, with attribution labels, live signal and freshness, stored calibration state, and path-specific recalibration where supported. Recalibrate all resets active baselines for enabled paths and detector/confirmation state; it keeps signal history and room fingerprints. |
-| **Settings** | Alarm sensitivity, confirmation window and peak count, arm/disarm controls, and retained activity/location history. CSI diagnostics include the score cutoff, qualifying observation count, time spread, accumulated evidence, and current reason. |
+| **Alarm & Activity History** | Alarm sensitivity, confirmation window and peak count, arm/disarm controls, and retained activity/location history. CSI diagnostics include the score cutoff, qualifying observation count, time spread, accumulated evidence, and current reason. |
 | **Diagnostics** | Independent RSSI/CSI comparison, diagnostic-only outage simulation, backend and update-rate details, recent events, and occupancy history. Occupancy is the **7-day average by clock hour**, labeled `7-day average · by hour`. |
 
 The dashboard Arm/Disarm control remains in the header. If password protection is enabled, controls require the configured password; the dashboard continues sensing while disarmed.
 
 ### Dashboard screenshots
 
-The simulator screenshots below use anonymized `Demo AP` labels and no topology file. They show setup states where applicable: signal history needs configured sensing links and database history; receiver/link controls need a topology file; and the Rooms view has no saved fingerprint captures yet.
+The screenshots use the built-in simulator with a synthetic topology: generic `Demo AP` labels and locally administered demo BSSIDs, never real network details. The Sensors capture shows the per-receiver RSSI BSSID selection controls. For the privacy allowlist and strict own-network options, see [Access-point inventory, privacy, and history](#access-point-inventory-privacy-and-history). Rooms shows the expected unknown localization result because no fingerprint captures have been saved.
 
 #### Live
 
@@ -340,9 +340,13 @@ The simulator screenshots below use anonymized `Demo AP` labels and no topology 
 
 ![Sensors tab](docs/dashboard-sensors.png)
 
-#### Settings
+#### Calibration
 
-![Settings tab](docs/dashboard-settings.png)
+![Calibration tab](docs/dashboard-calibration.png)
+
+#### Alarm & Activity History
+
+![Alarm & Activity History tab](docs/dashboard-settings.png)
 
 #### Diagnostics
 
