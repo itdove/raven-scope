@@ -211,7 +211,7 @@ to detect whether the RavenScope process is running.
 
 ## Uptime Kuma activity monitor
 
-Create an **HTTP(s) - JSON Query** monitor:
+Create a new **HTTP(s) - JSON Query** monitor:
 
 - **URL:** `http://<RavenScope-host>:8731/api/monitoring`
 - **JSON Query:**
@@ -222,9 +222,13 @@ Create an **HTTP(s) - JSON Query** monitor:
 - **Expected value:** `true`
 
 This makes Kuma **Down** for `MOTION` or `ACTIVE`; it stays **Up** for
-`EMPTY`, `STILL`, `DISARMED`, and other non-motion/unavailable statuses. Set
-the notification to alert on **Down**. Enable **Up** notifications too if you
-want a recovery message when motion clears or RavenScope is disarmed.
+`EMPTY`, `STILL`, `DISARMED`, and other non-motion/unavailable statuses. Save
+the monitor, assign a notification provider, and enable notifications for both
+**Down** and **Up**. The templates below label those transitions **Motion
+detected** and **Motion cleared**. Since **Up** also includes disarmed or
+unavailable states, the message includes the current state and armed flag; use
+the separate sensor-health query below if you also want an unavailable-sensor
+alert.
 
 Use a polling interval compatible with the configured rolling window. For a
 30-second window, 20 seconds is a practical Kuma interval; avoid polling more
@@ -247,34 +251,27 @@ the activity endpoint then reports `DISARMED`.
 
 ### Notification templates
 
-The templates below assume your Kuma version exposes the saved response as
-`heartbeatJSON.response.requestJSON`. Enable **Save HTTP Success Response for
-Notifications** on the monitor.
+In the monitor settings, enable **Save HTTP Success Response for
+Notifications**. In the selected notification provider's custom subject and
+message fields, use the templates below. They assume your Kuma version exposes
+the saved JSON response as `heartbeatJSON.response.requestJSON` and provides
+the notification name as `name`.
 
 **Subject**
 
 ```liquid
-{{ monitorJSON.name }}: {{ heartbeatJSON.response.requestJSON.monitor_state | default: "UNKNOWN" }}{% if heartbeatJSON.response.requestJSON.motion_estimated_location %} — {{ heartbeatJSON.response.requestJSON.motion_estimated_location }}{% endif %}
+{{ name }}: {% if heartbeatJSON.status == 0 %}Motion detected{% else %}Motion cleared{% endif %} — {{ heartbeatJSON.response.requestJSON.motion_estimated_location | default: "Unknown" }}
 ```
 
 **Message**
 
 ```liquid
-{% assign response = heartbeatJSON.response.requestJSON %}
-{{ monitorJSON.name }} — {{ status }}
-
-State: {{ response.monitor_state | default: "UNKNOWN" }}
-{% if response.motion_estimated_location %}
-Estimated location: {{ response.motion_estimated_location }}
-{% else %}
-Estimated location: Unknown
-{% endif %}
-Armed: {{ response.armed }}
-URL: {{ hostnameOrURL }}
+{{ name }} — {% if heartbeatJSON.status == 0 %}Motion detected{% else %}Motion cleared{% endif %}. State: {{ heartbeatJSON.response.requestJSON.monitor_state | default: "UNKNOWN" }}. Estimated location: {{ heartbeatJSON.response.requestJSON.motion_estimated_location | default: "Unknown" }}. Armed: {{ heartbeatJSON.response.requestJSON.armed }}. URL: {{ hostnameOrURL }}
 ```
 
-The message displays `Unknown` for a `null` estimate. Kuma sends notifications
-on monitor status changes, not every changed JSON field, so a room change while
+Both templates are single-line. The location fallback displays `Unknown` when
+the API returns `null` or omits the estimate. Kuma sends notifications on
+monitor status changes, not every changed JSON field, so a room change while
 the monitor remains Down appears in RavenScope history but may not produce a
 new Kuma notification.
 
