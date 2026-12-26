@@ -150,7 +150,7 @@ python3 -m ravenscope --calibrate 45
 
 `--config PATH` loads a topology with three independent sections:
 
-- `access_points` is the optional authorized transmitter inventory. Each AP has a stable ID, display name, installation location, and one or more unique BSSIDs. BSSID entries can stay as MAC strings or use a mapping with optional `label`, `band`, and `channel`. When no label is supplied, RavenScope shows the AP name plus any configured band/channel. BSSIDs authorize RSSI paths; a CSI-only installation may leave this section empty.
+- `access_points` is the optional authorized transmitter inventory. Each AP has a stable ID, display name, installation location, and one or more unique BSSIDs. BSSID entries can stay as MAC strings or use a mapping with optional `label`, `band`, and `channel`. When no label is supplied, RavenScope shows the AP name plus any configured band/channel. This `channel` is AP metadata for RSSI paths; it does not configure a CSI receiver. BSSIDs authorize RSSI paths; a CSI-only installation may leave this section empty.
 - `receivers` describes collection hardware. Multiple `linux_wifi` receivers may use distinct local interfaces; an `esp32_csi` receiver has a stable RuView `node_id`, explicit UDP sender-IP/CIDR allowlist, bind address/port, and calibration policy. Receiver settings are not stored on AP entries. RSSI measurements identify emitter BSSIDs; ADR-018 CSI is receiver-level. Remote RSSI transport is not implemented in this phase.
 - `sensing_links` enables or disables one receiver/type policy (`rssi` or `csi`). A link does not select or bind to a transmitter. CSI paths are identified by receiver only.
 
@@ -159,6 +159,8 @@ The dashboard can toggle configured sensing links; updates are validated and ato
 CSI arrives as standard RuView ADR-018 UDP frames (default port 5005). RavenScope accepts the unmodified 20-byte ADR-018 header followed by its declared I/Q payload directly. Every frame is attributed to its configured receiver/node, never to an emitter. The UDP sender IP/CIDR is validated independently.
 
 RavenScope validates ADR-018 magic/header/payload geometry, signal metadata, sequence progression, configured receiver node ID, and sender address. The ADR-018 frequency field is carried into live receiver-level CSI measurements. A valid, recent frame is required for CSI to be considered connected; RuView package installation alone is not evidence of a live stream. Node ID and sender-IP allowlists are configuration filters, not cryptographic device identity: unauthenticated UDP can be spoofed by an attacker able to send from an allowed address. Use a trusted, appropriately segmented network.
+
+Configure the ESP32's CSI channel in RuView; RavenScope does not set it and instead reads the operating frequency from ADR-018 frames. Changing channels marks CSI fingerprints for the old frequency stale.
 
 #### Adding an unmodified RuView CSI receiver
 
