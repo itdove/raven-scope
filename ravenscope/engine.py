@@ -45,6 +45,7 @@ _RSSI_SOURCE_TIME_EPSILON = 0.0002
 @dataclass
 class Snapshot:
     ts: float = 0.0
+    sample_interval_seconds: float = 0.4
     energy: float = 0.0
     z: float = 0.0
     state: str = "UNKNOWN"
@@ -309,6 +310,7 @@ class SensingEngine:
         self._calibration_active = False
         self._restore_persisted_calibrations()
         self.snapshot = Snapshot(backend=backend.name,
+                                 sample_interval_seconds=self.interval,
                                  backend_desc=backend.description,
                                  armed=self.armed,
                                  arming_remaining=self._arming_remaining(
@@ -1728,7 +1730,10 @@ class SensingEngine:
                         self._confirmation_snapshot)
                     self._calibration_active = False
                     now = time.time()
-                    self._record_calibration_status(True, now)
+                    self._record_calibration_status(
+                        True, now,
+                        reason=f"manual full recalibration requested "
+                        f"(mode={mode})")
                     with self._lock:
                         self.snapshot.ts = now
                         self.snapshot.energy = 0.0
@@ -2612,20 +2617,24 @@ class SensingEngine:
                 if measurement == "rssi" else {None})
         }
 
-    def _record_calibration_status(self, active: bool, ts: float) -> None:
+    def _record_calibration_status(self, active: bool, ts: float,
+                                   reason: str = "") -> None:
         active = bool(active)
         if active == self._calibration_active:
             return
         self._calibration_active = active
+        detail = (
+            "Sensor calibration started" if active else
+            "Sensor calibration status ended")
+        if reason:
+            detail += f" ({reason})"
         if self.store:
             self.store.log_event(
                 ts, "calibration_start" if active else "calibration_end",
-                "Sensor calibration started" if active
-                else "Sensor calibration completed")
+                detail)
         self._emit_event(
             "calibration_start" if active else "calibration_end",
-            "Sensor calibration started" if active
-            else "Sensor calibration completed", ts)
+            detail, ts)
 
     def _route_rssi_sample(self, sample, receiver_id=None):
         if sample is None:
@@ -3583,7 +3592,9 @@ class SensingEngine:
                               mode_reason: str = "",
                               technology_diagnostics=None) -> None:
         if not self._diagnostic_unavailable:
-            self._record_calibration_status(status == "calibrating", ts)
+            self._record_calibration_status(
+                status == "calibrating", ts,
+                reason=f"mode={mode}; {mode_reason or status}")
         requested = configured_mode or self._configured_mode_for_display()
         active_sensors = (
             {active_technology}
@@ -3800,7 +3811,10 @@ class SensingEngine:
                 if current_mode in ("rssi", "hybrid") else True)
         if not self._diagnostic_unavailable:
             self._record_calibration_status(
-                calibrating or mode_status == "calibrating", sample.ts)
+                calibrating or mode_status == "calibrating", sample.ts,
+                reason=(
+                    f"mode={current_mode}; "
+                    f"{mode_reason or mode_status or 'sensor status changed'}"))
         sec_e = sector_energies(link_stats, active_order, sectors=3)
         sec_idx, sec_conf = dominant_sector(sec_e)
         activity_aps = self._activity_ap_summary(link_stats)
@@ -3888,6 +3902,7 @@ class SensingEngine:
             self._confirmation_snapshot, selected_confirmation_sensors)
         snap = Snapshot(
             ts=sample.ts,
+            sample_interval_seconds=self.interval,
             energy=round(fused, 4),
             z=round(z, 2),
             state=state,

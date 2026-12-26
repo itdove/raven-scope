@@ -79,6 +79,14 @@ curl -sS -X POST http://127.0.0.1:8731/api/control \
   -d '{"armed":true}'
 ```
 
+Disarm with the same request and `{"armed":false}`:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8731/api/control \
+  -H 'Content-Type: application/json' \
+  -d '{"armed":false}'
+```
+
 If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add:
 
 ```bash
@@ -88,6 +96,107 @@ If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add:
 The control password is sent over HTTP unless RavenScope is placed behind an
 HTTPS reverse proxy; use a trusted network and do not expose the control API
 directly to the public internet.
+
+### One-tap arm/disarm from an iPhone
+
+Apple's built-in **Shortcuts** app can send these requests. Create separate
+**Arm RavenScope** and **Disarm RavenScope** shortcuts so each action sets a
+known state (rather than toggling state that may have changed since the phone
+last checked).
+
+The iPhone must be able to reach RavenScope over a trusted LAN. The default
+localhost-only server is not reachable from another device; start RavenScope
+with a LAN-accessible bind address, for example `--host 0.0.0.0`, and use the
+server's LAN IP below. Restrict access with your network/firewall; do not
+forward port 8731 directly to the internet.
+
+For each shortcut:
+
+1. In **Shortcuts**, tap **+**, create a shortcut, and add **Get Contents of
+   URL**.
+2. Set the URL to `http://<RavenScope-LAN-IP>:8731/api/control`.
+3. Expand the action options and set **Method** to `POST`.
+4. Set **Request Body** to **JSON** and add a Boolean field named `armed`.
+   Set it to `true` for the Arm shortcut and `false` for the Disarm shortcut.
+   Do not enter `"true"` or `"false"` as text.
+5. If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add the header
+   `Authorization` with value `Bearer <your-control-password>`.
+6. To show the result after the request, add **Get Dictionary Value** with key
+   `armed`, then add **Show Result**. The control response is the updated
+   snapshot, so it contains the state just applied.
+7. Test each shortcut, then use its details/menu to choose **Add to Home
+   Screen**, or add both to a Shortcuts widget.
+
+The control password is sent over HTTP unless RavenScope is behind an HTTPS
+reverse proxy. Keep these shortcuts and the server on a trusted network.
+
+Because each control request returns the updated snapshot, a separate status
+shortcut is not needed just to confirm an Arm or Disarm tap. If you also want
+to check status without changing it, create a read-only **RavenScope Status**
+shortcut with **Get Contents of URL** set to
+`http://<RavenScope-LAN-IP>:8731/api/monitoring` and leave the method as `GET`.
+Add **Show Result** after it to display `armed`, `monitor_state`, and
+`motion_estimated_location`. It shows the status when tapped; it does not run
+continuously or send a notification when the state changes.
+
+### Android home-screen shortcuts
+
+On Android, the open-source [HTTP Shortcuts app](https://http-shortcuts.rmy.ch/)
+can send HTTP requests and place shortcuts on the home screen as widgets. The
+steps below follow the app's documented regular HTTP shortcut features; they
+have not been tested on an Android device, so exact screen labels may vary.
+
+Create a regular HTTP shortcut for each action:
+
+| Shortcut | Method and URL | Request body |
+|---|---|---|
+| Arm RavenScope | `POST http://<RavenScope-LAN-IP>:8731/api/control` | `{"armed":true}` |
+| Disarm RavenScope | `POST http://<RavenScope-LAN-IP>:8731/api/control` | `{"armed":false}` |
+| RavenScope Status | `GET http://<RavenScope-LAN-IP>:8731/api/monitoring` | None |
+
+For the Arm and Disarm requests, set the content type to `application/json`.
+If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add the header
+`Authorization: Bearer <your-control-password>` to those POST shortcuts. The
+POST response contains the updated snapshot, including `armed`; configure the
+app to display that response or extract and display just `armed`. The Status
+shortcut is read-only and returns `armed`, `monitor_state`, and
+`motion_estimated_location`.
+
+Add each shortcut to a home-screen widget using the app's widget flow. These
+buttons run only when tapped; background notifications still need a separate
+monitor or automation. The phone must be able to reach RavenScope on a trusted
+LAN; if RavenScope is bound to localhost only, start it with a LAN-accessible
+host such as `--host 0.0.0.0` and use its LAN IP. Do not port-forward the API to
+the internet. The monitoring GET endpoint does not use the control password,
+and the control password is sent over HTTP unless RavenScope is behind an HTTPS
+reverse proxy.
+
+### Monitoring arm/disarm status
+
+`GET /api/monitoring` returns the current `armed` Boolean as well as the
+monitor-facing activity state and optional location:
+
+```json
+{
+  "armed": true,
+  "monitor_state": "EMPTY",
+  "motion_estimated_location": null
+}
+```
+
+Poll this endpoint and compare `armed` with the previous response to detect an
+arm/disarm transition. For a live connection, `GET /api/stream` sends
+Server-Sent Events; arm/disarm event payloads use `_event: "armed"` or
+`_event: "disarmed"`, followed by a state snapshot containing the current
+`armed` value. A client using the event stream should reconnect if the
+connection drops. `GET /api/alert-history` can also show retained past
+transitions when storage is enabled.
+
+The monitoring and event-stream GET endpoints do not require the control
+password. Keep them on a trusted LAN; the password protects control requests,
+not status reads. RavenScope exposes status and events but does not send iPhone
+push notifications itself; an external monitor or notification service must
+deliver those.
 
 Read the exact values an external monitor sees with:
 
@@ -102,7 +211,7 @@ to detect whether the RavenScope process is running.
 
 ## Uptime Kuma activity monitor
 
-Create an **HTTP(s) - JSON Query** monitor:
+Create a new **HTTP(s) - JSON Query** monitor:
 
 - **URL:** `http://<RavenScope-host>:8731/api/monitoring`
 - **JSON Query:**
@@ -113,9 +222,13 @@ Create an **HTTP(s) - JSON Query** monitor:
 - **Expected value:** `true`
 
 This makes Kuma **Down** for `MOTION` or `ACTIVE`; it stays **Up** for
-`EMPTY`, `STILL`, `DISARMED`, and other non-motion/unavailable statuses. Set
-the notification to alert on **Down**. Enable **Up** notifications too if you
-want a recovery message when motion clears or RavenScope is disarmed.
+`EMPTY`, `STILL`, `DISARMED`, and other non-motion/unavailable statuses. Save
+the monitor, assign a notification provider, and enable notifications for both
+**Down** and **Up**. The templates below label those transitions **Motion
+detected** and **Motion cleared**. Since **Up** also includes disarmed or
+unavailable states, the message includes the current state and armed flag; use
+the separate sensor-health query below if you also want an unavailable-sensor
+alert.
 
 Use a polling interval compatible with the configured rolling window. For a
 30-second window, 20 seconds is a practical Kuma interval; avoid polling more
@@ -138,34 +251,27 @@ the activity endpoint then reports `DISARMED`.
 
 ### Notification templates
 
-The templates below assume your Kuma version exposes the saved response as
-`heartbeatJSON.response.requestJSON`. Enable **Save HTTP Success Response for
-Notifications** on the monitor.
+In the monitor settings, enable **Save HTTP Success Response for
+Notifications**. In the selected notification provider's custom subject and
+message fields, use the templates below. They assume your Kuma version exposes
+the saved JSON response as `heartbeatJSON.response.requestJSON` and provides
+the notification name as `name`.
 
 **Subject**
 
 ```liquid
-{{ monitorJSON.name }}: {{ heartbeatJSON.response.requestJSON.monitor_state | default: "UNKNOWN" }}{% if heartbeatJSON.response.requestJSON.motion_estimated_location %} — {{ heartbeatJSON.response.requestJSON.motion_estimated_location }}{% endif %}
+{{ name }}: {% if heartbeatJSON.status == 0 %}Motion detected{% else %}Motion cleared{% endif %} — {{ heartbeatJSON.response.requestJSON.motion_estimated_location | default: "Unknown" }}
 ```
 
 **Message**
 
 ```liquid
-{% assign response = heartbeatJSON.response.requestJSON %}
-{{ monitorJSON.name }} — {{ status }}
-
-State: {{ response.monitor_state | default: "UNKNOWN" }}
-{% if response.motion_estimated_location %}
-Estimated location: {{ response.motion_estimated_location }}
-{% else %}
-Estimated location: Unknown
-{% endif %}
-Armed: {{ response.armed }}
-URL: {{ hostnameOrURL }}
+{{ name }} — {% if heartbeatJSON.status == 0 %}Motion detected{% else %}Motion cleared{% endif %}. State: {{ heartbeatJSON.response.requestJSON.monitor_state | default: "UNKNOWN" }}. Estimated location: {{ heartbeatJSON.response.requestJSON.motion_estimated_location | default: "Unknown" }}. Armed: {{ heartbeatJSON.response.requestJSON.armed }}. URL: {{ hostnameOrURL }}
 ```
 
-The message displays `Unknown` for a `null` estimate. Kuma sends notifications
-on monitor status changes, not every changed JSON field, so a room change while
+Both templates are single-line. The location fallback displays `Unknown` when
+the API returns `null` or omits the estimate. Kuma sends notifications on
+monitor status changes, not every changed JSON field, so a room change while
 the monitor remains Down appears in RavenScope history but may not produce a
 new Kuma notification.
 

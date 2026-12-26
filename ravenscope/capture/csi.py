@@ -331,13 +331,18 @@ class CsiUdpBackend(CaptureBackend):
                 rebooted = False
                 if previous is not None:
                     distance = (frame.sequence - previous) & 0xFFFFFFFF
-                    rebooted = (
+                    stale_gap = (
                         now - self._last_sequence_at.get(frame.node_id, now)
                         > self.stale_after)
-                    if distance == 0 or (
-                        distance >= 0x80000000 and not rebooted):
+                    sequence_restarted = distance >= 0x80000000
+                    if distance == 0 or (sequence_restarted and not stale_gap):
                         self._rejected_frames["sequence"] += 1
                         continue
+                    # A quiet interval alone is not a reboot. Preserve the
+                    # calibrated node when frames resume with a forward
+                    # sequence; reset only when a stale sender resumes from a
+                    # genuinely earlier sequence number.
+                    rebooted = stale_gap and sequence_restarted
                 if rebooted and previous is not None:
                     self._nodes.pop(frame.node_id, None)
                 self._last_sequences[frame.node_id] = frame.sequence

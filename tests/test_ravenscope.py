@@ -1714,6 +1714,59 @@ sensing_links:
         self.assertFalse(backend.read().connected)
         backend.close()
 
+    def test_csi_gap_preserves_calibration_unless_sequence_restarts(self):
+        class FakeSocket:
+            def __init__(self):
+                self.pending = []
+            def setsockopt(self, *_args):
+                pass
+            def bind(self, *_args):
+                pass
+            def setblocking(self, _value):
+                pass
+            def recvfrom(self, _size):
+                if not self.pending:
+                    raise BlockingIOError()
+                return self.pending.pop(0)
+            def close(self):
+                pass
+
+        fake_socket = FakeSocket()
+        with mock.patch(
+                "ravenscope.capture.csi.socket.socket",
+                return_value=fake_socket):
+            backend = CsiUdpBackend(node_configurations={7: {
+                "allowed_sources": ["192.0.2.10/32"],
+                "calibration_seconds": 0,
+            }}, port=5005, stale_after=2.5)
+
+        fake_socket.pending.extend(
+            (self._frame(sequence=sequence), ("192.0.2.10", 5005))
+            for sequence in range(1, 11))
+        observation = backend.read()
+        self.assertTrue(observation.calibrated)
+        calibrated_node = backend._nodes[7]
+
+        # A long packet gap followed by a forward sequence is not a reboot.
+        backend._last_sequence_at[7] = (
+            time.monotonic() - backend.stale_after - 1.0)
+        fake_socket.pending.append((
+            self._frame(sequence=11), ("192.0.2.10", 5005)))
+        observation = backend.read()
+        self.assertIs(backend._nodes[7], calibrated_node)
+        self.assertTrue(observation.calibrated)
+
+        # A stale node that resumes from an earlier sequence did reboot.
+        backend._last_sequences[7] = 100
+        backend._last_sequence_at[7] = (
+            time.monotonic() - backend.stale_after - 1.0)
+        fake_socket.pending.append((
+            self._frame(sequence=1), ("192.0.2.10", 5005)))
+        observation = backend.read()
+        self.assertIsNot(backend._nodes[7], calibrated_node)
+        self.assertFalse(observation.calibrated)
+        backend.close()
+
     def test_native_adr018_is_receiver_scoped_and_calibrates_without_bssid(self):
         class FakeSocket:
             def __init__(self):
@@ -2878,6 +2931,12 @@ class AlarmHistoryTests(unittest.TestCase):
 
 
 class DspEngineAndStoreTests(unittest.TestCase):
+    def test_snapshot_exposes_configured_sample_interval(self):
+        engine = SensingEngine(select_backend("simulate"), interval=2.5)
+
+        self.assertEqual(
+            engine.get_snapshot()["sample_interval_seconds"], 2.5)
+
     def test_hampel_rejects_isolated_spike(self):
         h = Hampel(window=7, k=3.0)
         for v in (-55.0, -55.2, -54.9, -55.1, -55.0):
