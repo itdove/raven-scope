@@ -79,6 +79,14 @@ curl -sS -X POST http://127.0.0.1:8731/api/control \
   -d '{"armed":true}'
 ```
 
+Disarm with the same request and `{"armed":false}`:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8731/api/control \
+  -H 'Content-Type: application/json' \
+  -d '{"armed":false}'
+```
+
 If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add:
 
 ```bash
@@ -88,6 +96,71 @@ If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add:
 The control password is sent over HTTP unless RavenScope is placed behind an
 HTTPS reverse proxy; use a trusted network and do not expose the control API
 directly to the public internet.
+
+### One-tap arm/disarm from an iPhone
+
+Apple's built-in **Shortcuts** app can send these requests. Create separate
+**Arm RavenScope** and **Disarm RavenScope** shortcuts so each action sets a
+known state (rather than toggling state that may have changed since the phone
+last checked).
+
+The iPhone must be able to reach RavenScope over a trusted LAN. The default
+localhost-only server is not reachable from another device; start RavenScope
+with a LAN-accessible bind address, for example `--host 0.0.0.0`, and use the
+server's LAN IP below. Restrict access with your network/firewall; do not
+forward port 8731 directly to the internet.
+
+For each shortcut:
+
+1. In **Shortcuts**, tap **+**, create a shortcut, and add **Get Contents of
+   URL**.
+2. Set the URL to `http://<RavenScope-LAN-IP>:8731/api/control`.
+3. Expand the action options and set **Method** to `POST`.
+4. Set **Request Body** to **JSON** and add a Boolean field named `armed`.
+   Set it to `true` for the Arm shortcut and `false` for the Disarm shortcut.
+   Do not enter `"true"` or `"false"` as text.
+5. If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add the header
+   `Authorization` with value `Bearer <your-control-password>`.
+6. Test each shortcut, then use its details/menu to choose **Add to Home
+   Screen**, or add both to a Shortcuts widget.
+
+The control password is sent over HTTP unless RavenScope is behind an HTTPS
+reverse proxy. Keep these shortcuts and the server on a trusted network.
+
+To make a read-only **RavenScope Status** shortcut, create another shortcut
+with **Get Contents of URL** set to
+`http://<RavenScope-LAN-IP>:8731/api/monitoring` and leave the method as `GET`.
+Add **Show Result** after it to display the returned `armed`,
+`monitor_state`, and `motion_estimated_location` fields. Add it to the Home
+Screen or a Shortcuts widget the same way. It shows the status when tapped; it
+does not run continuously or send a notification when the state changes.
+
+### Monitoring arm/disarm status
+
+`GET /api/monitoring` returns the current `armed` Boolean as well as the
+monitor-facing activity state and optional location:
+
+```json
+{
+  "armed": true,
+  "monitor_state": "EMPTY",
+  "motion_estimated_location": null
+}
+```
+
+Poll this endpoint and compare `armed` with the previous response to detect an
+arm/disarm transition. For a live connection, `GET /api/stream` sends
+Server-Sent Events; arm/disarm event payloads use `_event: "armed"` or
+`_event: "disarmed"`, followed by a state snapshot containing the current
+`armed` value. A client using the event stream should reconnect if the
+connection drops. `GET /api/alert-history` can also show retained past
+transitions when storage is enabled.
+
+The monitoring and event-stream GET endpoints do not require the control
+password. Keep them on a trusted LAN; the password protects control requests,
+not status reads. RavenScope exposes status and events but does not send iPhone
+push notifications itself; an external monitor or notification service must
+deliver those.
 
 Read the exact values an external monitor sees with:
 
