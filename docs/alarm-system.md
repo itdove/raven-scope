@@ -121,19 +121,23 @@ For each shortcut:
    Do not enter `"true"` or `"false"` as text.
 5. If `RAVENSCOPE_CONTROL_PASSWORD` is configured, add the header
    `Authorization` with value `Bearer <your-control-password>`.
-6. Test each shortcut, then use its details/menu to choose **Add to Home
+6. To show the result after the request, add **Get Dictionary Value** with key
+   `armed`, then add **Show Result**. The control response is the updated
+   snapshot, so it contains the state just applied.
+7. Test each shortcut, then use its details/menu to choose **Add to Home
    Screen**, or add both to a Shortcuts widget.
 
 The control password is sent over HTTP unless RavenScope is behind an HTTPS
 reverse proxy. Keep these shortcuts and the server on a trusted network.
 
-To make a read-only **RavenScope Status** shortcut, create another shortcut
-with **Get Contents of URL** set to
+Because each control request returns the updated snapshot, a separate status
+shortcut is not needed just to confirm an Arm or Disarm tap. If you also want
+to check status without changing it, create a read-only **RavenScope Status**
+shortcut with **Get Contents of URL** set to
 `http://<RavenScope-LAN-IP>:8731/api/monitoring` and leave the method as `GET`.
-Add **Show Result** after it to display the returned `armed`,
-`monitor_state`, and `motion_estimated_location` fields. Add it to the Home
-Screen or a Shortcuts widget the same way. It shows the status when tapped; it
-does not run continuously or send a notification when the state changes.
+Add **Show Result** after it to display `armed`, `monitor_state`, and
+`motion_estimated_location`. It shows the status when tapped; it does not run
+continuously or send a notification when the state changes.
 
 ### Monitoring arm/disarm status
 
