@@ -43,7 +43,7 @@ test('content grids may shrink instead of imposing min-content overflow', () => 
 
 test('receiver measurement controls remain readable at desktop, tablet, and mobile widths', () => {
   assert.match(rule('.sensor-card-grid'),
-    /grid-template-columns:\s*repeat\(auto-fit,minmax\(260px,1fr\)\)/);
+    /grid-template-columns:\s*repeat\(auto-fit,minmax\(min\(100%,360px\),1fr\)\)/);
   assert.match(rule('.sensor-measurement-panel'), /min-width:\s*0/);
   assert.match(rule('.sensor-measurement-details'),
     /grid-template-columns:\s*repeat\(2,minmax\(0,1fr\)\)/);

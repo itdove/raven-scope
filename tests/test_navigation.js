@@ -22,6 +22,7 @@ const expectedMainTabs = ['overview', 'signals', 'rooms', 'history', 'settings']
 const expectedSettingsTabs = [
   'detection', 'receivers', 'calibration', 'alarms', 'diagnostics',
 ];
+const expectedReceiverViews = ['receivers', 'emitters', 'radio-links'];
 
 function makeButton(id, data = {}) {
   return {
@@ -45,7 +46,11 @@ function makeNavigationEnv(saved = {}) {
     makeButton(`tab-button-${tab}`, {tab}));
   const settingsButtons = expectedSettingsTabs.map(tab =>
     makeButton(`settings-tab-button-${tab}`, {settingsTab: tab}));
-  for (const button of [...mainButtons, ...settingsButtons]) {
+  const receiverViewButtons = expectedReceiverViews.map(view =>
+    makeButton(`receiver-view-button-${view}`, {receiverView: view}));
+  for (const button of [
+    ...mainButtons, ...settingsButtons, ...receiverViewButtons,
+  ]) {
     elements.set(button.id, button);
   }
   for (const tab of expectedMainTabs) {
@@ -53,6 +58,9 @@ function makeNavigationEnv(saved = {}) {
   }
   for (const tab of expectedSettingsTabs) {
     elements.set(`settings-tab-${tab}`, {hidden: tab !== 'detection'});
+  }
+  for (const view of expectedReceiverViews) {
+    elements.set(`receiver-view-${view}`, {hidden: view !== 'receivers'});
   }
   elements.set('settings-tab-nav', {hidden: true});
 
@@ -70,6 +78,9 @@ function makeNavigationEnv(saved = {}) {
         if (selector === '#settings-tab-nav [role="tab"]') {
           return settingsButtons;
         }
+        if (selector === '#receiver-view-nav [role="tab"]') {
+          return receiverViewButtons;
+        }
         return [];
       },
     },
@@ -85,7 +96,10 @@ function makeNavigationEnv(saved = {}) {
   };
   vm.createContext(context);
   vm.runInContext(navigationSource, context);
-  return {context, elements, values, counts, mainButtons, settingsButtons};
+  return {
+    context, elements, values, counts, mainButtons, settingsButtons,
+    receiverViewButtons,
+  };
 }
 
 function navLabels(navId, attribute) {
@@ -100,6 +114,10 @@ test('main and Settings navigation expose the requested five sections', () => {
     navLabels('settings-tab-nav', 'data-settings-tab'), expectedSettingsTabs);
   assert.match(html, /\.app-chrome\{position:sticky/);
   assert.match(html, /id="settings-tab-nav"[^>]*hidden/);
+  assert.deepEqual(
+    navLabels('receiver-view-nav', 'data-receiver-view'),
+    expectedReceiverViews);
+  assert.match(html, /id="receiver-view-receivers"[^>]*role="tabpanel"/);
 });
 
 test('inline JavaScript parses and component IDs remain unique', () => {
@@ -163,14 +181,34 @@ test('existing components remain in their mapped navigation panels', () => {
   assert.match(scripts, /7-day average motion energy/);
 });
 
+test('receiver cards use the approved responsive ranges and reconcile in place', () => {
+  const renderRadioMethods = between(
+    scripts, 'function renderRadioMethods(',
+    "$('#sensor-cards').addEventListener('focusout'");
+  assert.match(html, /@media\(max-width:700px\)/);
+  assert.match(html, /@media\(min-width:701px\) and \(max-width:1199px\)/);
+  assert.match(html, /@media\(min-width:1200px\)/);
+  assert.match(html, /minmax\(min\(100%,360px\),1fr\)/);
+  assert.match(html,
+    /<\/nav>\s*<div class="radio-method-error" id="radio-method-error"\s+role="status"><\/div>\s*<section class="receiver-view-panel" id="receiver-view-receivers"/);
+  assert.match(renderRadioMethods,
+    /const existing=new Map\(\[\.\.\.sensorCards\.querySelectorAll\(/);
+  assert.match(renderRadioMethods, /existing\.delete\(receiver\.id\)/);
+  assert.match(renderRadioMethods, /sensorCards\.appendChild\(card\)/);
+  assert.doesNotMatch(renderRadioMethods, /sensorCards\.innerHTML='';/);
+  assert.match(scripts, /technical\.className='sensor-card-technical'/);
+});
+
 test('main and Settings selections persist and restore across refresh', () => {
   const first = makeNavigationEnv();
   first.context.activateMainTab('settings');
   first.context.activateSettingsTab('receivers');
+  first.context.activateReceiverView('emitters');
   first.context.activateMainTab('history');
 
   assert.equal(first.values.get('ravenscope.activeTab'), 'history');
   assert.equal(first.values.get('ravenscope.activeSettingsTab'), 'receivers');
+  assert.equal(first.values.get('ravenscope.activeReceiverView'), 'emitters');
 
   const refreshed = makeNavigationEnv(Object.fromEntries(first.values));
   assert.equal(vm.runInContext('initialMainTab', refreshed.context), 'history');
@@ -180,6 +218,14 @@ test('main and Settings selections persist and restore across refresh', () => {
   assert.equal(refreshed.elements.get('settings-tab-detection').hidden, true);
   assert.equal(
     refreshed.elements.get('settings-tab-button-receivers')
+      .attributes['aria-selected'],
+    'true');
+  assert.equal(
+    refreshed.elements.get('receiver-view-emitters').hidden, false);
+  assert.equal(
+    refreshed.elements.get('receiver-view-receivers').hidden, true);
+  assert.equal(
+    refreshed.elements.get('receiver-view-button-emitters')
       .attributes['aria-selected'],
     'true');
 });
@@ -199,7 +245,7 @@ test('legacy navigation preferences migrate to their mapped Settings sections', 
   }
 });
 
-test('both navigation rows retain tab keyboard behavior', () => {
+test('main, Settings, and receiver navigation retain tab keyboard behavior', () => {
   const env = makeNavigationEnv();
   const event = {key: 'ArrowRight', preventDefault() { this.prevented = true; }};
   env.mainButtons[0].keydownHandler(event);
@@ -220,11 +266,29 @@ test('both navigation rows retain tab keyboard behavior', () => {
       .attributes['aria-selected'],
     'true');
   assert.equal(env.elements.get('settings-tab-diagnostics').hidden, false);
+
+  env.context.activateReceiverView('receivers');
+  const receiverEvent = {
+    key: 'End',
+    preventDefault() { this.prevented = true; },
+  };
+  env.receiverViewButtons[0].keydownHandler(receiverEvent);
+  assert.equal(receiverEvent.prevented, true);
+  assert.equal(
+    env.elements.get('receiver-view-radio-links').hidden, false);
+  assert.equal(
+    env.elements.get('receiver-view-button-radio-links')
+      .attributes['aria-selected'],
+    'true');
+  assert.equal(
+    env.elements.get('receiver-view-button-radio-links').focused, true);
 });
 
 test('navigation reuses one set of handlers and resumes existing graph refreshes', () => {
   const env = makeNavigationEnv();
-  const handlersBefore = [...env.mainButtons, ...env.settingsButtons]
+  const handlersBefore = [
+    ...env.mainButtons, ...env.settingsButtons, ...env.receiverViewButtons,
+  ]
     .reduce((total, button) =>
       total + Object.values(button.listeners)
         .reduce((sum, count) => sum + count, 0), 0);
@@ -233,7 +297,9 @@ test('navigation reuses one set of handlers and resumes existing graph refreshes
   env.context.activateMainTab('signals');
   env.context.activateSettingsTab('diagnostics');
   env.context.activateSettingsTab('receivers');
-  const handlersAfter = [...env.mainButtons, ...env.settingsButtons]
+  const handlersAfter = [
+    ...env.mainButtons, ...env.settingsButtons, ...env.receiverViewButtons,
+  ]
     .reduce((total, button) =>
       total + Object.values(button.listeners)
         .reduce((sum, count) => sum + count, 0), 0);

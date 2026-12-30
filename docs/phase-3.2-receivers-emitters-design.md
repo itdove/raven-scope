@@ -4,16 +4,19 @@
 Phase 3.2.1 and its corrective fixes were deployed locally, visually accepted,
 investigated, and closed on 2026-12-30. The user found no need for further
 corrective implementation. The action-based fixture checklist below was not
-run against production. Phase 3.1 is complete and accepted; Phase 3.2.2–3.2.6
-  and Phases 3.3–3.4 have not started. See the final acceptance and deployment record
-in [`ui-ux-roadmap.md`](ui-ux-roadmap.md).
+run against production. Phase 3.2.2 (navigation and common receiver cards) was
+implemented, controlled-local verified, and user-accepted on 2026-12-30.
+Phases 3.2.3–3.2.6 and Phases 3.3–3.4 have not started. See the acceptance and
+validation record in [`ui-ux-roadmap.md`](ui-ux-roadmap.md).
 
 **Scope:** Reorganize information inside **Settings → Receivers & Emitters**
 and make the smallest backend/API additions needed for independent receiver
 and emitter administration. Phase 3.2.1 is implemented and deployed locally;
-its completed outcome is recorded in the roadmap. Keep the main Dashboard
-navigation, other Settings sections, sensing algorithms, calibration records,
-history, topology route definitions, firmware, and ADR-018 unchanged.
+its completed outcome is recorded in the roadmap. Phase 3.2.2 added frontend
+navigation and common receiver cards using existing controls and APIs. Keep the
+main Dashboard navigation, other Settings sections, sensing algorithms,
+calibration records, history, topology route definitions, firmware, and ADR-018
+unchanged.
 
 ## 1. Design goals and data rules
 
@@ -686,10 +689,12 @@ recorded in the roadmap.
 
 ### 3.2.2 — Navigation and common receiver cards
 
-Add the approved local tabs with Receivers default and localStorage persistence.
-Build common Linux/ESP32 receiver cards; keep disabled and zero-link receivers
-visible. Preserve disclosure expansion, active editing, and autosave during
-live telemetry updates. Stop for review before 3.2.3.
+Implemented the approved local tabs with Receivers default and persisted
+selection. Common Linux/ESP32 receiver cards keep disabled and zero-link
+receivers visible. Telemetry refresh preserves card identity/order, disclosure
+expansion, active edits, and keyboard focus while using the existing autosave
+controls. User acceptance and validation are recorded in the roadmap. Phase
+3.2.3 remains unstarted.
 
 ### 3.2.3 — Emitter cards and BSSID details
 
