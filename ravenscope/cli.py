@@ -26,7 +26,8 @@ from .capture.base import NoRssiBackend, normalize_bssid
 from .capture.csi import CsiUdpBackend
 from .capture.ruview_csi import probe as probe_ruview
 from .control import (
-    AlarmSettingsStore, ArmStateStore, BssidSettingsStore,
+    AccessPointSettingsStore, AlarmSettingsStore, ArmStateStore,
+    BssidSettingsStore,
     ReceiverSettingsStore, SensingSettingsStore,
 )
 from .engine import SensingEngine
@@ -134,6 +135,12 @@ def main(argv=None) -> int:
         default="~/.config/ravenscope/receiver-settings.json",
         metavar="PATH",
         help="private JSON file for dashboard receiver enable/disable choices")
+    p.add_argument(
+        "--access-point-settings",
+        default="~/.config/ravenscope/access-point-settings.json",
+        metavar="PATH",
+        help=("private JSON file for stable access-point administrative "
+              "enable/disable choices"))
     p.add_argument(
         "--sensing-settings",
         default="~/.config/ravenscope/sensing-settings.json",
@@ -380,6 +387,8 @@ def main(argv=None) -> int:
         bssid_settings_store=BssidSettingsStore(args.bssid_settings),
         receiver_settings_store=ReceiverSettingsStore(args.receiver_settings),
         sensing_settings_store=SensingSettingsStore(args.sensing_settings),
+        access_point_settings_store=AccessPointSettingsStore(
+            args.access_point_settings),
         exit_delay_seconds=args.exit_delay,
         control_enabled=True,
         control_auth_required=bool(control_password),

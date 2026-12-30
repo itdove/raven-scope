@@ -109,6 +109,7 @@ class Snapshot:
     technology_diagnostics: dict = field(default_factory=dict)
     diagnostic_simulation: dict = field(default_factory=dict)
     access_points: List[dict] = field(default_factory=list)
+    configuration_errors: dict = field(default_factory=dict)
     receivers: List[dict] = field(default_factory=list)
     sensing_links: List[dict] = field(default_factory=list)
     sensing_routes: List[dict] = field(default_factory=list)
@@ -139,10 +140,11 @@ class SensingEngine:
                   hybrid_fusion: str = "max",
                   hybrid_rssi_weight: float = 0.5,
                   alarm_settings_store=None,
-                   alarm_settings: Optional[ConfirmationSettings] = None,
+                  alarm_settings: Optional[ConfirmationSettings] = None,
                    bssid_settings_store=None,
                    receiver_settings_store=None,
                    sensing_settings_store=None,
+                   access_point_settings_store=None,
                    receiver_metadata_interval: float = 30.0):
         if hybrid_fusion not in ("max", "mean", "weighted"):
             raise ValueError("hybrid fusion must be max, mean, or weighted")
@@ -214,6 +216,12 @@ class SensingEngine:
         self.bssid_settings_store = bssid_settings_store
         self.receiver_settings_store = receiver_settings_store
         self.sensing_settings_store = sensing_settings_store
+        self.access_point_settings_store = access_point_settings_store
+        self._bssid_settings_error = None
+        self._receiver_settings_error = None
+        self._access_point_settings_error = None
+        self._access_point_inventory_error = None
+        self._last_verified_effective_source_ap = {}
         receiver_measurement_defaults = {}
         for receiver in self.topology_config.get("receivers", ()):
             receiver_id = receiver["id"]
@@ -303,6 +311,8 @@ class SensingEngine:
             callable(getattr(bssid_settings_store, "load_by_receiver", None))
             else {"*": set(
                 bssid_settings_store.load() if bssid_settings_store else ())})
+        self._bssid_settings_error = getattr(
+            bssid_settings_store, "load_error", None)
         self._disabled_bssids_by_receiver = {
             receiver_id: set(bssids)
             for receiver_id, bssids in disabled_paths.items()
@@ -315,6 +325,13 @@ class SensingEngine:
         self._disabled_receivers = set(
             receiver_settings_store.load()
             if receiver_settings_store else ())
+        self._receiver_settings_error = getattr(
+            receiver_settings_store, "load_error", None)
+        self._disabled_access_points = set(
+            access_point_settings_store.load()
+            if access_point_settings_store else ())
+        self._access_point_settings_error = getattr(
+            access_point_settings_store, "load_error", None)
         self._links_by_id = {}
         self._rssi_receiver_id = None
         self._rssi_receiver_ids = []
@@ -337,19 +354,8 @@ class SensingEngine:
         self._rssi_path_status = {}
         self._calibration_generation = 0
         self._apply_topology_config(self.topology_config)
-        for receiver_id in self._configured_rssi_receiver_ids:
-            self._disabled_bssids_by_receiver.setdefault(
-                receiver_id, set()).update(self._legacy_disabled_bssids)
-        self._legacy_disabled_bssids.clear()
-        self._disabled_bssids_by_receiver = {
-            receiver_id: bssids & set(self._access_point_by_bssid)
-            for receiver_id, bssids in self._disabled_bssids_by_receiver.items()
-            if receiver_id in self._configured_rssi_receiver_ids and
-            bssids & set(self._access_point_by_bssid)
-        }
+        self._migrate_legacy_bssid_preferences()
         self._refresh_disabled_bssids()
-        configured_receiver_ids = set(self._receiver_by_id)
-        self._disabled_receivers.intersection_update(configured_receiver_ids)
         supplied_rssi_backends = dict(rssi_backends or {})
         if self.topology_config:
             configured_rssi_receiver_ids = list(dict.fromkeys(
@@ -378,6 +384,8 @@ class SensingEngine:
                 self._rssi_receiver_id, backend)
         elif backend is not None:
             self._rssi_backends[None] = backend
+        self._sync_rssi_backend_inventories()
+        self._sync_csi_processing_gates()
         self.control_enabled = bool(control_enabled)
         self.control_auth_required = bool(control_auth_required)
         self._lock = threading.Lock()
@@ -493,6 +501,233 @@ class SensingEngine:
             "motion_score": None,
         }
 
+    @staticmethod
+    def _store_has_validated_configuration(store) -> bool:
+        return bool(getattr(store, "has_validated_configuration", False))
+
+    def _receiver_admin_enabled(self, receiver_id: str) -> bool:
+        if (self._receiver_settings_error and
+                not self._store_has_validated_configuration(
+                    self.receiver_settings_store)):
+            return False
+        return receiver_id not in self._disabled_receivers
+
+    def _access_point_admin_enabled(self, access_point_id: str) -> bool:
+        if (self._access_point_settings_error and
+                not self._store_has_validated_configuration(
+                    self.access_point_settings_store)):
+            return False
+        if self._access_point_inventory_error:
+            return False
+        return access_point_id not in self._disabled_access_points
+
+    def _bssid_preference_enabled(
+            self, receiver_id: str, bssid: str) -> bool:
+        if (self._bssid_settings_error and
+                not self._store_has_validated_configuration(
+                    self.bssid_settings_store)):
+            return False
+        return not self._is_bssid_disabled(receiver_id, bssid)
+
+    def _configuration_errors(self) -> dict:
+        errors = {}
+        for key, store, message in (
+                ("receiver", self.receiver_settings_store,
+                 self._receiver_settings_error),
+                ("bssid", self.bssid_settings_store,
+                 self._bssid_settings_error),
+                ("access_point", self.access_point_settings_store,
+                 self._access_point_settings_error)):
+            if message:
+                errors[key] = {
+                    "status": getattr(store, "load_status", "invalid"),
+                    "message": message,
+                    "using_last_known_good": (
+                        self._store_has_validated_configuration(store)),
+                }
+        if self._access_point_inventory_error:
+            errors["access_point_runtime"] = {
+                "status": "unavailable",
+                "message": self._access_point_inventory_error,
+                "using_last_known_good": False,
+            }
+        return errors
+
+    def _effective_access_point_inventory(self, config=None) -> dict:
+        config = self.topology_config if config is None else config
+        return {
+            ap["name"]: {
+                "id": ap["id"],
+                "location": ap["location"],
+                "bssids": list(ap["bssids"]),
+            }
+            for ap in (config or {}).get("access_points", ())
+            if self._access_point_admin_enabled(ap["id"])
+        }
+
+    def _sync_rssi_backend_inventories(self) -> None:
+        inventory = self._effective_access_point_inventory()
+        seen = set()
+        try:
+            for source in self._rssi_backends.values():
+                if id(source) in seen:
+                    continue
+                seen.add(id(source))
+                setter = getattr(source, "set_access_point_inventory", None)
+                if callable(setter):
+                    setter(inventory)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._access_point_inventory_error = (
+                f"Could not apply the enabled AP inventory to capture: {exc}. "
+                "AP-bound monitoring is suspended until the inventory can be "
+                "applied.")
+            raise
+        self._access_point_inventory_error = None
+
+    def _receiver_effective_source_gate(self, receiver_id: str) -> dict:
+        """Resolve only fresh effective_filter_mac metadata for AP gating."""
+        metadata = self._receiver_metadata_view(receiver_id)
+        source = metadata.get("monitored_source") or {}
+        fresh = (
+            metadata.get("metadata_freshness") == "fresh" and
+            not metadata.get("source_transition_pending"))
+        if fresh:
+            resolution = source.get("resolution")
+            bssid = source.get("mac")
+            access_point = (
+                self._access_point_by_bssid.get(str(bssid).upper())
+                if resolution in ("known", "unknown") and
+                isinstance(bssid, str) else None)
+            if resolution == "known" and access_point:
+                self._last_verified_effective_source_ap[receiver_id] = (
+                    access_point["id"])
+                enabled = self._access_point_admin_enabled(access_point["id"])
+                return {
+                    "status": "known_enabled" if enabled else "known_disabled",
+                    "access_point_id": access_point["id"],
+                    "access_point_name": access_point["name"],
+                    "effective_filter_mac": bssid,
+                    "suspended": not enabled,
+                    "reason": (
+                        None if enabled else
+                        "effective_source_access_point_disabled"),
+                }
+            if resolution in ("unknown", "unfiltered"):
+                self._last_verified_effective_source_ap[receiver_id] = None
+                return {
+                    "status": resolution,
+                    "access_point_id": None,
+                    "effective_filter_mac": bssid,
+                    "suspended": False,
+                    "reason": "AP-specific suppression is not guaranteed "
+                    "without a known effective AP source",
+                }
+
+        previous_id = self._last_verified_effective_source_ap.get(receiver_id)
+        previous_ap = next((
+            ap for ap in self.topology_config.get("access_points", ())
+            if ap.get("id") == previous_id), None)
+        if previous_ap and not self._access_point_admin_enabled(previous_id):
+            transition = bool(metadata.get("source_transition_pending"))
+            invalid_fresh_source = (
+                metadata.get("metadata_freshness") == "fresh" and
+                not transition and
+                source.get("resolution") in ("invalid", "not_reported"))
+            return {
+                "status": (
+                    "transition_pending" if transition else
+                    source.get("resolution")
+                    if invalid_fresh_source else "stale"),
+                "access_point_id": previous_id,
+                "access_point_name": previous_ap.get("name"),
+                "effective_filter_mac": None,
+                "suspended": True,
+                "reason": (
+                    "verified_disabled_source_transition_pending"
+                    if transition else
+                    "verified_disabled_source_metadata_invalid"
+                    if invalid_fresh_source else
+                    "verified_disabled_source_metadata_stale"),
+            }
+        return {
+            "status": (
+                "transition_pending"
+                if metadata.get("source_transition_pending") else
+                source.get("resolution")
+                if source.get("resolution") in (
+                    "invalid", "not_reported", "unavailable") else
+                metadata.get("metadata_freshness", "unavailable")),
+            "access_point_id": previous_id,
+            "effective_filter_mac": None,
+            "suspended": False,
+            "reason": (
+                "AP-specific suppression is not guaranteed while the "
+                "effective source is unknown, unfiltered, stale, or ambiguous"),
+        }
+
+    def _receiver_csi_processing_suspended(self, receiver_id: str) -> bool:
+        if not self._receiver_admin_enabled(receiver_id):
+            return True
+        return bool(
+            self._receiver_effective_source_gate(receiver_id).get("suspended"))
+
+    def _migrate_legacy_bssid_preferences(self) -> None:
+        if not self._legacy_disabled_bssids:
+            return
+        receiver_ids = list(self._configured_rssi_receiver_ids)
+        if not receiver_ids:
+            return
+        for receiver_id in receiver_ids:
+            self._disabled_bssids_by_receiver.setdefault(
+                receiver_id, set()).update(self._legacy_disabled_bssids)
+        self._legacy_disabled_bssids.clear()
+        self._refresh_disabled_bssids()
+        if self.bssid_settings_store:
+            saver = getattr(
+                self.bssid_settings_store, "save_by_receiver", None)
+            if callable(saver):
+                try:
+                    saver(self._disabled_bssids_by_receiver)
+                except OSError as exc:
+                    self._bssid_settings_error = (
+                        f"Could not persist migrated BSSID preferences: {exc}. "
+                        "The previous settings file was preserved; verify its "
+                        "permissions before restarting.")
+
+    def _sync_csi_processing_gates(self) -> None:
+        if not self.csi_backend:
+            return
+        if self._dynamic_csi_identity:
+            configurations = deepcopy(getattr(
+                self.csi_backend, "receiver_configurations", {}))
+            changed = False
+            for receiver_id, definition in configurations.items():
+                suspended = self._receiver_csi_processing_suspended(
+                    receiver_id)
+                if definition.get("processing_suspended") is not suspended:
+                    definition["processing_suspended"] = suspended
+                    changed = True
+            setter = getattr(
+                self.csi_backend, "set_receiver_configurations", None)
+            if changed and callable(setter):
+                setter(configurations)
+                self._refresh_csi_identity_bindings()
+            return
+        configurations = deepcopy(getattr(
+            self.csi_backend, "node_configurations", {}))
+        changed = False
+        for node_id, receiver_id in self._csi_receiver_by_node.items():
+            definition = configurations.get(node_id)
+            if definition is None:
+                continue
+            suspended = self._receiver_csi_processing_suspended(receiver_id)
+            if definition.get("processing_suspended") is not suspended:
+                definition["processing_suspended"] = suspended
+                changed = True
+        setter = getattr(self.csi_backend, "set_node_configurations", None)
+        if changed and callable(setter):
+            setter(configurations)
+
     def _apply_topology_config(self, config: dict) -> None:
         access_points = {
             ap["id"]: ap for ap in (config or {}).get("access_points", ())
@@ -600,21 +835,12 @@ class SensingEngine:
         }
         self._rssi_receiver_ids = []
         self._rssi_receiver_id = None
-        rssi_linked_receivers = {
-            link["receiver"]
-            for link in (config or {}).get("sensing_links", ())
-            if link["measurement"] == "rssi" and link["enabled"]
-        }
         self._configured_rssi_receiver_ids = [
             receiver_id for receiver_id, receiver in receivers.items()
             if (receiver["type"] == "linux_wifi" and
-                receiver_id in rssi_linked_receivers and
-                self._receiver_measurement_is_configured(
-                    receiver_id, "rssi")) or
-            (receiver["type"] == "esp32_csi" and
-             receiver_id in rssi_linked_receivers and
-             self._receiver_measurement_is_configured(
-                  receiver_id, "rssi"))
+                any(link["receiver"] == receiver_id and
+                    link["measurement"] == "rssi"
+                    for link in (config or {}).get("sensing_links", ())))
         ]
         self._csi_receiver_by_node = {}
         self._configured_csi_receiver_ids = []
@@ -647,13 +873,6 @@ class SensingEngine:
                     self._csi_receiver_by_node[node_id] = receiver_id
         self._rssi_receiver_id = (
             self._rssi_receiver_ids[0] if self._rssi_receiver_ids else None)
-        self._disabled_bssids_by_receiver = {
-            receiver_id: self._disabled_bssids_by_receiver.get(
-                receiver_id, set()) & self._monitoring_allowlist
-            for receiver_id in self._configured_rssi_receiver_ids
-            if (self._disabled_bssids_by_receiver.get(receiver_id, set()) &
-                self._monitoring_allowlist)
-        }
         self._refresh_disabled_bssids()
         requested = self._requested_mode()
         self.sensing_mode = "none" if requested == "fallback" else requested
@@ -670,6 +889,9 @@ class SensingEngine:
                             receiver_id),
                         "rssi_enabled": self._receiver_measurement_enabled(
                             receiver_id, "rssi"),
+                        "processing_suspended": (
+                            self._receiver_csi_processing_suspended(
+                                receiver_id)),
                         "algorithm": receiver.get(
                             "csi_algorithm", "ravenscope"),
                         "ruview_top_k": receiver.get("ruview_top_k", 8),
@@ -685,8 +907,6 @@ class SensingEngine:
                 node_configurations = {}
                 for node_id, receiver_id in self._csi_receiver_by_node.items():
                     receiver = receivers[receiver_id]
-                    if receiver_id in self._disabled_receivers:
-                        continue
                     node_configurations[node_id] = {
                         "allowed_sources": receiver["allowed_sources"],
                         "calibration_seconds": receiver["calibration_seconds"],
@@ -694,6 +914,9 @@ class SensingEngine:
                             receiver_id),
                         "rssi_enabled": self._receiver_rssi_enabled(
                             receiver_id),
+                        "processing_suspended": (
+                            self._receiver_csi_processing_suspended(
+                                receiver_id)),
                         "algorithm": receiver.get(
                             "csi_algorithm", "ravenscope"),
                         "ruview_top_k": receiver.get("ruview_top_k", 8),
@@ -920,18 +1143,59 @@ class SensingEngine:
 
     def _refresh_disabled_bssids(self) -> None:
         self._disabled_bssids = set().union(
+            self._legacy_disabled_bssids,
             *self._disabled_bssids_by_receiver.values())
 
     def _receiver_disabled_bssids(self, receiver_id: str) -> set:
-        return self._disabled_bssids_by_receiver.get(receiver_id, set())
+        return (
+            self._legacy_disabled_bssids |
+            self._disabled_bssids_by_receiver.get(receiver_id, set()))
 
     def _is_bssid_disabled(self, receiver_id: Optional[str], bssid: str) -> bool:
         normalized = str(bssid).upper()
+        if (self._bssid_settings_error and
+                not self._store_has_validated_configuration(
+                    self.bssid_settings_store)):
+            return True
         if receiver_id is None:
             return any(
                 normalized in disabled
-                for disabled in self._disabled_bssids_by_receiver.values())
+                for disabled in (
+                    [self._legacy_disabled_bssids] +
+                    list(self._disabled_bssids_by_receiver.values())))
         return normalized in self._receiver_disabled_bssids(receiver_id)
+
+    def _effective_measurement_path_enabled(
+            self, receiver_id: Optional[str], measurement: str,
+            bssid: Optional[str] = None) -> bool:
+        if not self.topology_config or receiver_id is None:
+            return True
+        receiver = self._receiver_by_id.get(receiver_id)
+        if (receiver is None or not self._receiver_admin_enabled(receiver_id) or
+                not self._receiver_measurement_enabled(
+                    receiver_id, measurement)):
+            return False
+        if not any(
+                link.get("receiver") == receiver_id and
+                link.get("measurement") == measurement and
+                link.get("enabled") is True
+                for link in self._links_by_id.values()):
+            return False
+        if receiver.get("type") == "esp32_csi":
+            if self._receiver_effective_source_gate(receiver_id).get(
+                    "suspended"):
+                return False
+        if measurement == "rssi" and bssid:
+            normalized = str(bssid).upper()
+            access_point = self._access_point_by_bssid.get(normalized)
+            if access_point and not self._access_point_admin_enabled(
+                    access_point["id"]):
+                return False
+            if (receiver.get("type") == "linux_wifi" and
+                    not self._bssid_preference_enabled(
+                        receiver_id, normalized)):
+                return False
+        return True
 
     def _receiver_measurement_is_configured(
             self, receiver_id: str, measurement: str) -> bool:
@@ -1209,13 +1473,15 @@ class SensingEngine:
                 "configured_enabled": bool(link["enabled"]),
                 "enabled": (
                     link["enabled"] and
-                    receiver["id"] not in self._disabled_receivers),
+                    self._receiver_admin_enabled(receiver["id"])),
                 "measurement_processing_enabled": (
                     bool(link["enabled"]) and
                     self._receiver_measurement_enabled(
                         receiver["id"], link["measurement"])),
                 "receiver_enabled": (
-                    receiver["id"] not in self._disabled_receivers),
+                    self._receiver_admin_enabled(receiver["id"])),
+                "receiver_administrative_error": (
+                    self._receiver_settings_error),
                 "configured_transmitter_count": (
                     len(self._monitoring_allowlist)
                     if (link["measurement"] == "rssi" and
@@ -1239,6 +1505,8 @@ class SensingEngine:
             }
             if receiver["type"] == "esp32_csi":
                 metadata = self._receiver_metadata_view(receiver["id"])
+                source_gate = self._receiver_effective_source_gate(
+                    receiver["id"])
                 identity = metadata["identity"]
                 row["node_id"] = (
                     identity.get("bound_node_id")
@@ -1270,6 +1538,11 @@ class SensingEngine:
                     receiver["id"] in
                     self._receiver_metadata_transition_pending)
                 row["monitored_source"] = dict(source)
+                row["emitter_gate_status"] = source_gate["status"]
+                row["emitter_gate_suspended"] = source_gate["suspended"]
+                row["emitter_gate_reason"] = source_gate["reason"]
+                row["emitter_gate_access_point_id"] = (
+                    source_gate.get("access_point_id"))
                 row["monitored_source_bssid"] = self._receiver_source_bssid(
                     receiver["id"])
             rows.append(row)
@@ -1339,6 +1612,14 @@ class SensingEngine:
             if technology == "rssi" and not access_point_routes:
                 access_point_routes = [(None, None)]
             effective_source_bssid = link.get("monitored_source_bssid")
+            source_gate = (
+                self._receiver_effective_source_gate(receiver_id)
+                if receiver.get("type") == "esp32_csi" else {
+                    "status": "not_applicable",
+                    "access_point_id": None,
+                    "suspended": False,
+                    "reason": None,
+                })
             if (
                     technology == "rssi" and
                     receiver.get("type") == "esp32_csi" and
@@ -1351,23 +1632,69 @@ class SensingEngine:
             for bssid, access_point in access_point_routes:
                 sample = sample_for(
                     receiver_id, technology, bssid, effective_source_bssid)
-                receiver_enabled = receiver.get("enabled") is not False
+                receiver_enabled = self._receiver_admin_enabled(receiver_id)
                 measurement_enabled = (
                     technology_status.get("configured_enabled") is True)
                 route_configured = link.get("configured_enabled") is True
+                bssid_applicable = (
+                    bssid is not None and
+                    receiver.get("type") == "linux_wifi")
+                bssid_settings_blocked = bool(
+                    bssid_applicable and self._bssid_settings_error and
+                    not self._store_has_validated_configuration(
+                        self.bssid_settings_store))
                 bssid_enabled = (
-                    bssid is None or
-                    not self._is_bssid_disabled(receiver_id, bssid))
-                enabled = bool(
+                    None if bssid_settings_blocked else
+                    not self._is_bssid_disabled(receiver_id, bssid)
+                    if bssid_applicable else True)
+                emitter_enabled = (
+                    self._access_point_admin_enabled(access_point["id"])
+                    if access_point else None)
+                emitter_gate_applies = (
+                    technology == "csi" and
+                    receiver.get("type") == "esp32_csi" and
+                    source_gate.get("access_point_id") is not None)
+                if emitter_gate_applies:
+                    emitter_enabled = not source_gate.get("suspended")
+                disabled_by = []
+                if not measurement_enabled:
+                    disabled_by.append("measurement")
+                if not route_configured:
+                    disabled_by.append("sensing_link")
+                if bssid_enabled is False:
+                    disabled_by.append("bssid")
+                suspended_by = []
+                if not receiver_enabled:
+                    suspended_by.append("receiver")
+                if not self._receiver_admin_enabled(receiver_id) and (
+                        self._receiver_settings_error and
+                        not self._store_has_validated_configuration(
+                            self.receiver_settings_store)):
+                    suspended_by.append("receiver_settings_error")
+                if emitter_enabled is False:
+                    suspended_by.append("emitter")
+                    if (self._access_point_settings_error and
+                            not self._store_has_validated_configuration(
+                                self.access_point_settings_store)):
+                        suspended_by.append("access_point_settings_error")
+                    if self._access_point_inventory_error:
+                        suspended_by.append("access_point_runtime_error")
+                if bssid_settings_blocked:
+                    suspended_by.append("bssid_settings_error")
+                effective_enabled = bool(
                     receiver_enabled and measurement_enabled and
                     route_configured and
                     link.get("measurement_processing_enabled") is True and
-                    bssid_enabled)
+                    bssid_enabled is True and
+                    emitter_enabled is not False and
+                    not (emitter_gate_applies and source_gate.get("suspended")))
                 freshness = (
                     sample.get("freshness")
                     if sample is not None else "no_sample")
-                if not enabled:
+                if disabled_by:
                     status = "disabled"
+                elif suspended_by or not effective_enabled:
+                    status = "suspended"
                 elif sample is None:
                     status = "no_sample"
                 elif sample.get("connected") is False:
@@ -1381,10 +1708,11 @@ class SensingEngine:
                 else:
                     status = "unavailable"
                 calibrated = bool(
-                    sample and sample.get("calibrated") is True)
+                    sample and sample.get("calibrated") is True and
+                    effective_enabled)
                 tech_eligible = (
                     technology_status.get("eligible_for_detection") is True)
-                eligible = bool(enabled and tech_eligible)
+                eligible = bool(effective_enabled and tech_eligible)
                 feeding_detection = bool(
                     eligible and status == "fresh" and calibrated and
                     technology_status.get("contributing") is True)
@@ -1433,7 +1761,19 @@ class SensingEngine:
                     "configured_enabled": route_configured,
                     "receiver_enabled": receiver_enabled,
                     "measurement_enabled": measurement_enabled,
-                    "enabled": enabled,
+                    "sensing_link_enabled": route_configured,
+                    "emitter_enabled": emitter_enabled,
+                    "bssid_enabled": bssid_enabled,
+                    "effective_enabled": effective_enabled,
+                    "enabled": effective_enabled,
+                    "disabled_by": disabled_by,
+                    "suspended_by": suspended_by,
+                    "emitter_gate_status": (
+                        source_gate.get("status")
+                        if technology == "csi" else None),
+                    "emitter_gate_reason": (
+                        source_gate.get("reason")
+                        if technology == "csi" else None),
                     "status": status,
                     "freshness": (
                         freshness if sample is not None else "unavailable"),
@@ -1803,6 +2143,11 @@ class SensingEngine:
                 "id": ap["id"], "name": ap["name"],
                 "location": ap["location"], "bssids": list(ap["bssids"]),
                 "bssid_metadata": dict(ap.get("bssid_metadata", {})),
+                "administrative_enabled": (
+                    self._access_point_admin_enabled(ap["id"])),
+                "administrative_error": (
+                    self._access_point_settings_error or
+                    self._access_point_inventory_error),
             }
             for ap in self.topology_config.get("access_points", ())
         ]
@@ -1820,7 +2165,10 @@ class SensingEngine:
             row = {
                 "id": receiver_id, "name": receiver["name"],
                 "type": receiver["type"], "location": receiver["location"],
-                "enabled": receiver_id not in self._disabled_receivers,
+                "enabled": self._receiver_admin_enabled(receiver_id),
+                "administrative_enabled": (
+                    self._receiver_admin_enabled(receiver_id)),
+                "administrative_error": self._receiver_settings_error,
                 "sensing_mode": (
                     self._effective_receiver_mode(receiver_id)
                     if receiver["type"] == "esp32_csi" else "rssi"),
@@ -1921,6 +2269,9 @@ class SensingEngine:
             receiver_enabled = receiver_row["enabled"]
             pending_reason = self._receiver_measurement_migration_pending.get(
                 receiver_id)
+            source_gate = (
+                self._receiver_effective_source_gate(receiver_id)
+                if receiver.get("type") == "esp32_csi" else None)
             for measurement in ("rssi", "csi"):
                 status = receiver_row["measurements"][measurement]
                 supported = status["supported"]
@@ -1943,6 +2294,9 @@ class SensingEngine:
                         "stale", "cached", "unavailable")]
                 calibrated_rows = [
                     row for row in connected_rows if row.get("calibrated")]
+                calibration_ready_rows = [
+                    row for row in rows
+                    if row.get("calibration_ready", row.get("calibrated"))]
                 stale_rows = [
                     row for row in rows
                     if row.get("freshness") == "stale" or
@@ -1958,24 +2312,36 @@ class SensingEngine:
                     if row.get("freshness") == "cached"]
                 route_available = (
                     measurement in routes_by_receiver.get(receiver_id, set()))
+                emitter_suspended = bool(
+                    measurement == "csi" and source_gate and
+                    source_gate.get("suspended"))
                 runtime_available = bool(
                     supported and configured and receiver_enabled and
-                    route_available and connected_rows)
+                    route_available and connected_rows and
+                    not emitter_suspended)
                 status.update({
                     "route_available": route_available,
                     "runtime_available": runtime_available,
+                    "administratively_suspended": emitter_suspended,
+                    "emitter_gate_status": (
+                        source_gate.get("status") if source_gate else None),
+                    "emitter_gate_reason": (
+                        source_gate.get("reason") if source_gate else None),
                     "fresh": bool(fresh_rows),
                     "freshness": (
                         "fresh" if fresh_rows else
                         "stale" if stale_rows else
                         "cached" if cached_rows else
+                        "suspended" if emitter_suspended and rows else
                         "unavailable" if rows else "unavailable"),
                     "communication_status": (
                         "communicating"
                         if any(
                             row.get("connected") and
                             (
-                                row.get("freshness") in ("fresh", "cached") or
+                                row.get("freshness") in (
+                                    "fresh", "cached", "suspended") or
+                                row.get("transport_connected") is True or
                                 (
                                     row.get("fresh") and
                                     row.get("freshness") not in (
@@ -1996,9 +2362,10 @@ class SensingEngine:
                         "migration_pending" if pending_reason else
                         "not_configured" if not configured else
                         "receiver_disabled" if not receiver_enabled else
-                        "ready" if calibrated_rows else
+                        "ready" if calibration_ready_rows else
                         "calibrating" if connected_rows else
                         "stale" if rows else "unavailable"),
+                    "calibration_ready": bool(calibration_ready_rows),
                     "calibration_progress": (
                         {
                             key: newest.get(key)
@@ -2021,7 +2388,8 @@ class SensingEngine:
                 })
                 eligible = bool(
                     supported and configured and receiver_enabled and
-                    route_available and mode_eligible[measurement])
+                    route_available and mode_eligible[measurement] and
+                    not emitter_suspended)
                 contributing = bool(
                     eligible and measurement in active_sensors and
                     technology_ready.get(measurement) and
@@ -2039,6 +2407,8 @@ class SensingEngine:
                     reason = "measurement_disabled"
                 elif not route_available:
                     reason = "measurement_route_unavailable"
+                elif emitter_suspended:
+                    reason = source_gate.get("reason") or "emitter_disabled"
                 elif not mode_eligible[measurement]:
                     reason = "global_mode_excludes_measurement"
                 elif not contributing:
@@ -3762,27 +4132,31 @@ class SensingEngine:
         if receiver_id not in self._receiver_by_id:
             raise ValueError("receiver is not configured")
         with self._control_lock:
-            was_enabled = receiver_id not in self._disabled_receivers
+            was_enabled = self._receiver_admin_enabled(receiver_id)
             if was_enabled == enabled:
                 return self.get_snapshot()
             old_mode = self.sensing_mode
             old_rssi_receiver = self._rssi_receiver_id
+            next_disabled_receivers = set(self._disabled_receivers)
             if enabled:
-                self._disabled_receivers.discard(receiver_id)
+                next_disabled_receivers.discard(receiver_id)
             else:
-                self._disabled_receivers.add(receiver_id)
+                next_disabled_receivers.add(receiver_id)
             if self.receiver_settings_store:
-                self.receiver_settings_store.save(self._disabled_receivers)
+                self.receiver_settings_store.save(next_disabled_receivers)
+            self._disabled_receivers = next_disabled_receivers
 
             with self._config_lock:
                 self._apply_topology_config(self.topology_config)
-                if not enabled:
-                    self._calibration_loaded_paths = {
-                        key for key in self._calibration_loaded_paths
-                        if key[0] != receiver_id}
                 self.backend = self._rssi_backends.get(
                     self._rssi_receiver_id, NoRssiBackend())
                 if old_rssi_receiver != self._rssi_receiver_id:
+                    if old_rssi_receiver is not None:
+                        self._calibration_loaded_paths = {
+                            key for key in self._calibration_loaded_paths
+                            if not (key[0] == old_rssi_receiver and
+                                    key[2] == "rssi")
+                        }
                     self._rssi_retained_calibration.clear()
                     self._rssi_calibrated.clear()
                     self._rssi_calibration_started.clear()
@@ -3875,6 +4249,135 @@ class SensingEngine:
             self._emit_event(
                 "receiver_enabled" if enabled else "receiver_disabled",
                 f"{receiver_id} {'enabled' if enabled else 'disabled'}", now)
+            self._refresh_alarm_snapshot(now)
+            self._broadcast_snapshot()
+            return self.get_snapshot()
+
+    def set_access_point_enabled(
+            self, access_point_id: str, enabled: bool) -> dict:
+        """Persist AP administration independently of topology and routes."""
+        if not self.control_enabled:
+            raise PermissionError("access-point controls are not configured")
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be a boolean")
+        access_point = next((
+            ap for ap in self.topology_config.get("access_points", ())
+            if ap["id"] == access_point_id), None)
+        if access_point is None:
+            raise ValueError("access point is not configured")
+
+        with self._control_lock:
+            was_enabled = access_point_id not in self._disabled_access_points
+            if was_enabled == enabled and not self._access_point_inventory_error:
+                return self.get_snapshot()
+            previous_disabled = set(self._disabled_access_points)
+            next_disabled = set(previous_disabled)
+            if enabled:
+                next_disabled.discard(access_point_id)
+            else:
+                next_disabled.add(access_point_id)
+            if (next_disabled != previous_disabled and
+                    self.access_point_settings_store):
+                self.access_point_settings_store.save(next_disabled)
+            self._disabled_access_points = next_disabled
+
+            now = time.time()
+            affected_bssids = {
+                str(bssid).upper() for bssid in access_point.get("bssids", ())
+            }
+            try:
+                with self._config_lock:
+                    self._sync_rssi_backend_inventories()
+                    self._sync_csi_processing_gates()
+                    if enabled:
+                        self._restore_persisted_calibrations()
+                    else:
+                        for bssid in affected_bssids:
+                            processor = self.procs.pop(bssid, None)
+                            if processor and bssid in self._rssi_calibrated:
+                                self._rssi_retained_calibration[bssid] = (
+                                    processor.stats.baseline,
+                                    processor.noise_floor)
+                            elif processor:
+                                self._rssi_calibrated.discard(bssid)
+                            self._rssi_calibration_started.pop(bssid, None)
+                            self.order = [
+                                value for value in self.order if value != bssid]
+                            self.motion_confirmation.invalidate_bssid(
+                                bssid,
+                                "Emitter administration changed; fresh evidence is required")
+                    self._last_rssi_measurements = [
+                        row for row in self._last_rssi_measurements
+                        if str(row.get("bssid") or "").upper()
+                        not in affected_bssids]
+                    self._last_receiver_rssi_measurements = [
+                        row for row in self._last_receiver_rssi_measurements
+                        if str(row.get("bssid") or "").upper()
+                        not in affected_bssids]
+                    affected_csi_receivers = {
+                        receiver_id for receiver_id in self._all_csi_receiver_ids
+                        if self._receiver_effective_source_gate(
+                            receiver_id).get("access_point_id") == access_point_id
+                    }
+                    self._last_csi_measurements = [
+                        row for row in self._last_csi_measurements
+                        if (row.get("receiver_id") not in
+                            affected_csi_receivers and
+                            str(row.get("source_filter_mac") or
+                                row.get("bssid") or "").upper()
+                            not in affected_bssids)
+                    ]
+                    kept_links = [
+                        (bssid, link) for bssid, link in zip(
+                            self._snapshot_bssids, self.snapshot.links)
+                        if bssid.upper() not in affected_bssids]
+                    self._snapshot_bssids = [bssid for bssid, _ in kept_links]
+                    self._monitoring_radios = [
+                        row for row in self._monitoring_radios
+                        if str(row.get("bssid") or "").upper()
+                        not in affected_bssids]
+                    if affected_csi_receivers:
+                        self.motion_confirmation.invalidate_sensor(
+                            "csi",
+                            "Emitter administration changed; fresh evidence is required")
+                    self._reset_decision_state(
+                        "Emitter administration changed; waiting for fresh evidence",
+                        now)
+                    with self._lock:
+                        self.snapshot.links = [
+                            dict(link) for _, link in kept_links]
+                        self.snapshot.n_links = len(self.snapshot.links)
+                        self.snapshot.n_reliable = sum(
+                            bool(link.get("reliable"))
+                            for link in self.snapshot.links)
+                        self.snapshot.activity_aps = (
+                            self._activity_ap_summary({
+                                bssid: processor.stats
+                                for bssid, processor in self.procs.items()
+                            }))
+                        self.snapshot.most_relevant_ap = (
+                            self._most_relevant_ap(self.snapshot.activity_aps))
+                        if affected_csi_receivers:
+                            self.snapshot.sensor_health["csi"] = (
+                                self._empty_sensor_health())
+            except (OSError, RuntimeError, ValueError) as exc:
+                # The persisted preference remains authoritative. The runtime
+                # gate fails closed until the capture inventory can be applied.
+                self._access_point_inventory_error = (
+                    f"Could not apply access-point administration: {exc}. "
+                    "AP-bound monitoring is suspended; retry the control or "
+                    "restart after resolving the capture error.")
+                self._broadcast_snapshot()
+                raise OSError(self._access_point_inventory_error) from exc
+
+            if self.store:
+                self.store.log_event(
+                    now, "access_point_enabled" if enabled else
+                    "access_point_disabled",
+                    f"{access_point_id} {'enabled' if enabled else 'disabled'}")
+            self._emit_event(
+                "access_point_enabled" if enabled else "access_point_disabled",
+                f"{access_point_id} {'enabled' if enabled else 'disabled'}", now)
             self._refresh_alarm_snapshot(now)
             self._broadcast_snapshot()
             return self.get_snapshot()
@@ -4203,9 +4706,10 @@ class SensingEngine:
             else list(self._rssi_receiver_ids))
         if not targets:
             raise ValueError("emitter controls require a configured RSSI receiver")
-        if any(target not in self._rssi_receiver_ids for target in targets):
+        if any(target not in self._configured_rssi_receiver_ids
+               for target in targets):
             raise ValueError(
-                "emitter controls apply to configured RSSI receivers; "
+                "BSSID controls apply to receivers with a configured RSSI link; "
                 "CSI is receiver-level")
         with self._control_lock:
             with self._config_lock:
@@ -4215,13 +4719,33 @@ class SensingEngine:
                     enabled for target in targets)
                 if not changed:
                     return self.get_snapshot()
+                next_disabled = {
+                    key: set(value)
+                    for key, value in self._disabled_bssids_by_receiver.items()
+                }
                 for target in targets:
-                    disabled = self._disabled_bssids_by_receiver.setdefault(
-                        target, set())
+                    disabled = next_disabled.setdefault(target, set())
                     if enabled:
                         disabled.discard(normalized)
                     else:
                         disabled.add(normalized)
+                next_disabled = {
+                    key: value for key, value in next_disabled.items() if value
+                }
+                if self.bssid_settings_store:
+                    save_paths = getattr(
+                        self.bssid_settings_store, "save_by_receiver", None)
+                    if callable(save_paths):
+                        save_paths(next_disabled)
+                    else:
+                        save_paths = getattr(
+                            self.bssid_settings_store, "save", None)
+                        if callable(save_paths):
+                            save_paths(set().union(*next_disabled.values()))
+                self._disabled_bssids_by_receiver = next_disabled
+                self._refresh_disabled_bssids()
+                for target in targets:
+                    if not enabled:
                         self._calibration_loaded_paths = {
                             key for key in self._calibration_loaded_paths
                             if not (key[0] == target and key[1] == normalized)}
@@ -4238,19 +4762,11 @@ class SensingEngine:
                                 current for current in self.order
                                 if current != normalized]
                             self._rssi_fresh_bssids.discard(normalized)
-                        self._last_rssi_measurements = [
-                            row for row in self._last_rssi_measurements
-                            if not (row.get("receiver_id") == target and
-                                    str(row.get("bssid", "")).upper() ==
-                                    normalized)]
-                self._refresh_disabled_bssids()
-                if self.bssid_settings_store:
-                    save_paths = getattr(
-                        self.bssid_settings_store, "save_by_receiver", None)
-                    if callable(save_paths):
-                        save_paths(self._disabled_bssids_by_receiver)
-                    else:
-                        self.bssid_settings_store.save(self._disabled_bssids)
+                            self._last_rssi_measurements = [
+                                row for row in self._last_rssi_measurements
+                                if not (row.get("receiver_id") == target and
+                                        str(row.get("bssid", "")).upper() ==
+                                        normalized)]
                 if enabled:
                     self._restore_persisted_calibrations()
                 for target in targets:
@@ -5227,14 +5743,16 @@ class SensingEngine:
                               statuses=None) -> List[dict]:
         receiver_id = receiver_id or self._rssi_receiver_id
         if (not sample or not sample.links or
-                receiver_id not in self._rssi_receiver_ids):
+                receiver_id not in self._rssi_receiver_ids or
+                not self._receiver_admin_enabled(receiver_id)):
             return []
         statuses = statuses or {}
         measurements = []
         receiver = self._receiver_by_id[receiver_id]
         for bssid, rssi in sample.links.items():
             normalized = bssid.upper()
-            if self._is_bssid_disabled(receiver_id, normalized):
+            if not self._effective_measurement_path_enabled(
+                    receiver_id, "rssi", normalized):
                 continue
             ap = self._access_point_by_bssid.get(normalized)
             if not ap:
@@ -5305,13 +5823,34 @@ class SensingEngine:
             receiver_id = self._csi_receiver_by_node.get(node_id)
             if not receiver_id or receiver_id in skip_receiver_ids:
                 continue
-            if not self._receiver_csi_enabled(receiver_id):
+            path_enabled = self._effective_measurement_path_enabled(
+                receiver_id, "csi")
+            administrative_gate = (
+                self._receiver_csi_processing_suspended(receiver_id))
+            if not path_enabled and not administrative_gate:
                 continue
-            if not health.get("connected"):
+            receiver = self._receiver_by_id.get(receiver_id)
+            source = self._receiver_metadata_view(receiver_id)
+            metadata_fresh = (
+                source.get("metadata_freshness") == "fresh")
+            metadata_connected = (
+                administrative_gate and metadata_fresh)
+            transport_connected = bool(health.get("connected"))
+            if not transport_connected and not metadata_connected:
                 continue
+            measurement_fresh = bool(
+                health.get("measurement_fresh", health.get("fresh")) and
+                path_enabled and not administrative_gate)
+            calibration_ready = bool(
+                health.get("calibration_ready", health.get("calibrated")))
+            calibrated = bool(health.get("calibrated") and path_enabled)
+            detection_eligible = bool(
+                health.get(
+                    "detection_eligible", measurement_fresh and calibrated)
+                and measurement_fresh and calibrated)
             score = (
                 self._csi_score_value(health)
-                if health.get("calibrated") else None)
+                if detection_eligible else None)
             sample_time = health.get("sample_time")
             try:
                 if sample_time is not None:
@@ -5323,11 +5862,15 @@ class SensingEngine:
                 else:
                     age = health.get("sample_age")
                     if age is None:
-                        continue
-                    age = float(age)
-                    if not math.isfinite(age):
-                        continue
-                    ts = wall_now - max(0.0, age)
+                        if metadata_connected:
+                            ts = wall_now
+                        else:
+                            continue
+                    else:
+                        age = float(age)
+                        if not math.isfinite(age):
+                            continue
+                        ts = wall_now - max(0.0, age)
             except (TypeError, ValueError, OverflowError):
                 continue
             if not math.isfinite(ts):
@@ -5342,8 +5885,7 @@ class SensingEngine:
             if (csi_rssi_dbm is not None and
                     not -127 <= csi_rssi_dbm <= 0):
                 csi_rssi_dbm = None
-            receiver = self._receiver_by_id[receiver_id]
-            source = self._receiver_metadata_view(receiver_id)
+            receiver = receiver or self._receiver_by_id[receiver_id]
             monitored = source["monitored_source"]
             source_bssid = self._receiver_source_bssid(receiver_id)
             radio_link_context_id = self._receiver_radio_link_context_id(
@@ -5468,12 +6010,25 @@ class SensingEngine:
                     "shadow_phase_change_rms"),
                 "shadow_phase_valid_subcarriers": health.get(
                     "shadow_phase_valid_subcarriers"),
-                "connected": True,
-                "fresh": bool(health.get("fresh")),
+                "connected": transport_connected,
+                "transport_connected": transport_connected,
+                "metadata_connected": metadata_fresh,
+                "transport_fresh": bool(
+                    health.get("transport_fresh", health.get("fresh"))),
+                "measurement_fresh": measurement_fresh,
+                "processor_available": bool(
+                    health.get("processor_available", False)),
+                "calibration_ready": calibration_ready,
+                "detection_eligible": detection_eligible,
+                "administratively_suspended": (
+                    administrative_gate or not path_enabled),
+                "fresh": measurement_fresh,
                 "freshness": (
-                    "fresh" if health.get("fresh") else "cached"),
+                    "suspended" if administrative_gate or not path_enabled else
+                    "fresh" if measurement_fresh else
+                    health.get("freshness", "cached")),
                 "sample_age": health.get("sample_age"),
-                "calibrated": bool(health.get("calibrated")),
+                "calibrated": calibrated,
             }
             measurements.append(row)
         persisted = [
@@ -5516,7 +6071,9 @@ class SensingEngine:
             node_id = health.get("node_id")
             receiver_id = self._csi_receiver_by_node.get(node_id)
             if (not receiver_id or receiver_id in skip_receiver_ids or
-                    not self._receiver_rssi_enabled(receiver_id) or
+                    not self._effective_measurement_path_enabled(
+                        receiver_id, "rssi",
+                        self._receiver_source_bssid(receiver_id)) or
                     not health.get("connected")):
                 continue
             raw_rssi = health.get("rssi_dbm")
@@ -5672,18 +6229,27 @@ class SensingEngine:
     def _authorized_measurement_routes(self):
         routes = set()
         for receiver_id in self._rssi_receiver_ids:
+            if not self._receiver_admin_enabled(receiver_id):
+                continue
             for bssid in (
                     self._monitoring_allowlist -
                     self._receiver_disabled_bssids(receiver_id)):
-                routes.add((receiver_id, bssid, "rssi"))
+                ap = self._access_point_by_bssid.get(bssid)
+                if (self._receiver_measurement_enabled(receiver_id, "rssi") and
+                        (ap is None or self._access_point_admin_enabled(
+                            ap["id"])) and
+                        self._bssid_preference_enabled(receiver_id, bssid)):
+                    routes.add((receiver_id, bssid, "rssi"))
 
         for receiver_id in self._csi_receiver_by_node.values():
             source_bssid = self._receiver_source_bssid(receiver_id)
             # ADR-018 carries both values, but each must be explicitly
             # configured and have its own enabled sensing route.
-            if self._receiver_csi_enabled(receiver_id):
+            if self._effective_measurement_path_enabled(
+                    receiver_id, "csi"):
                 routes.add((receiver_id, source_bssid, "csi"))
-            if self._receiver_rssi_enabled(receiver_id):
+            if self._effective_measurement_path_enabled(
+                    receiver_id, "rssi", source_bssid):
                 routes.add((receiver_id, source_bssid, "rssi"))
         return routes
 
@@ -5714,12 +6280,11 @@ class SensingEngine:
         receiver_id = receiver_id or self._rssi_receiver_id
         if receiver_id not in self._rssi_receiver_ids:
             return None
-        selected = (
-            set(self._monitoring_allowlist) -
-            self._receiver_disabled_bssids(receiver_id))
         links = {
             bssid: value for bssid, value in sample.links.items()
-            if bssid.upper() in selected
+            if (bssid.upper() in self._monitoring_allowlist and
+                self._effective_measurement_path_enabled(
+                    receiver_id, "rssi", bssid))
         }
         if not links:
             return None
@@ -5837,7 +6402,7 @@ class SensingEngine:
             old_rssi_interface = self._rssi_backend_interfaces.get(
                 old_rssi_receiver_id)
             old_mode = self.sensing_mode
-            access_points = topology_capture_allowlist(config)
+            access_points = self._effective_access_point_inventory(config)
             by_bssid = normalize_ap_allowlist(access_points) or {}
             locations = normalize_ap_locations(access_points)
             removed_backends = []
@@ -5847,8 +6412,11 @@ class SensingEngine:
                 old_backends = self._rssi_backends
                 self.topology_config = deepcopy(config)
                 self._apply_topology_config(config)
+                self._migrate_legacy_bssid_preferences()
                 self._rssi_backends = prepared_backends
                 self._rssi_backend_interfaces = prepared_interfaces
+                self._sync_rssi_backend_inventories()
+                self._sync_csi_processing_gates()
                 if self._rssi_receiver_id in prepared_backends:
                     self.backend = prepared_backends[self._rssi_receiver_id]
                 elif not prepared_backends:
@@ -6009,6 +6577,7 @@ class SensingEngine:
                 self.snapshot.active_technology,
                 self.snapshot.configured_sensing_mode)
             self.snapshot.access_points = self._configured_access_points()
+            self.snapshot.configuration_errors = self._configuration_errors()
             self.snapshot.receivers = self._receiver_statuses_for_snapshot()
             self.snapshot.sensing_links = self._configured_sensing_links()
             self.snapshot.calibration_paths = (
@@ -6095,6 +6664,17 @@ class SensingEngine:
             if not receiver_id:
                 continue
             receiver = self._receiver_by_id.get(receiver_id, {})
+            if not row.get("connected"):
+                metadata = self._receiver_metadata_view(receiver_id)
+                administratively_suspended = (
+                    not self._receiver_csi_enabled(receiver_id) or
+                    self._receiver_csi_processing_suspended(receiver_id))
+                if (administratively_suspended and
+                        metadata.get("metadata_freshness") == "fresh"):
+                    # A stale CSI measurement is not a receiver disconnect
+                    # while an administrative gate is closed. Fresh metadata
+                    # remains independent evidence of receiver communication.
+                    continue
             can_confirm_source = bool(management_address(receiver))
             reachable = bool(row.get("connected"))
             was_reachable = self._receiver_csi_reachable.get(receiver_id)
@@ -6200,6 +6780,7 @@ class SensingEngine:
                 changed = True
 
             if changed:
+                self._sync_csi_processing_gates()
                 self.fingerprint_manager.update_receiver_sources(
                     self._fingerprint_receiver_sources())
                 self.snapshot.receivers = self._configured_receivers()
@@ -6277,6 +6858,10 @@ class SensingEngine:
         now = time.time() if now is None else float(now)
         rssi_rows = []
         for row in self._last_rssi_measurements:
+            if not self._effective_measurement_path_enabled(
+                    row.get("receiver_id"), row.get("signal_type", "rssi"),
+                    row.get("bssid")):
+                continue
             current = dict(row)
             try:
                 timestamp = float(current["ts"])
@@ -6294,6 +6879,10 @@ class SensingEngine:
             rssi_rows.append(current)
         receiver_rssi_rows = []
         for row in self._last_receiver_rssi_measurements:
+            if not self._effective_measurement_path_enabled(
+                    row.get("receiver_id"), row.get("signal_type", "rssi"),
+                    row.get("bssid")):
+                continue
             current = dict(row)
             try:
                 timestamp = float(current["ts"])
@@ -6307,18 +6896,21 @@ class SensingEngine:
                     current["fresh"] = False
                     current["freshness"] = "stale"
             receiver_rssi_rows.append(current)
-        return (
-            rssi_rows + receiver_rssi_rows +
-            [dict(row) for row in self._last_csi_measurements])
+        csi_rows = [
+            dict(row) for row in self._last_csi_measurements
+            if (self._effective_measurement_path_enabled(
+                    row.get("receiver_id"), "csi") or
+                row.get("administratively_suspended"))
+        ]
+        return rssi_rows + receiver_rssi_rows + csi_rows
 
     def _all_signal_measurements(self) -> List[dict]:
-        return (
-            [dict(row) for row in self._last_rssi_measurements] +
-            [dict(row) for row in self._last_receiver_rssi_measurements] +
-            [dict(row) for row in self._last_csi_measurements])
+        return self._sensing_measurement_view()
 
     def get_snapshot(self) -> dict:
         with self._lock:
+            self.snapshot.access_points = self._configured_access_points()
+            self.snapshot.configuration_errors = self._configuration_errors()
             self.snapshot.receivers = self._receiver_statuses_for_snapshot()
             self.snapshot.sensing_links = self._configured_sensing_links()
             self.snapshot.calibration_paths = self._configured_calibration_paths()
@@ -6439,6 +7031,7 @@ class SensingEngine:
             transition_sample_receiver_ids = set()
             self._rssi_fresh_bssids = set()
             with self._config_lock:
+                self._sync_csi_processing_gates()
                 requested_mode_at_read = self._requested_mode()
                 calibration_generation = self._calibration_generation
                 if self.topology_config:
@@ -6822,7 +7415,7 @@ class SensingEngine:
             expected_node_ids = {
                 node_id for node_id, receiver_id
                 in self._csi_receiver_by_node.items()
-                if self._receiver_csi_enabled(receiver_id)
+                if receiver_id in self._configured_csi_receiver_ids
             }
             observation_rows = (
                 getattr(csi_observation, "measurements", ()) or ()
@@ -6842,16 +7435,29 @@ class SensingEngine:
             }
             expected_nodes = []
             for node_id, rows in nodes_by_id.items():
+                receiver_id = self._csi_receiver_by_node.get(node_id)
                 connected_rows = [row for row in rows if row.get("connected")]
                 calibrated_rows = [
                     row for row in connected_rows if row.get("calibrated")]
+                detection_rows = [
+                    row for row in connected_rows
+                    if row.get(
+                        "detection_eligible",
+                        row.get("fresh") and row.get("calibrated"))]
+                administrative_suspension = bool(
+                    receiver_id and
+                    self._receiver_csi_processing_suspended(receiver_id))
+                metadata_communicating = bool(
+                    receiver_id and
+                    self._receiver_metadata_view(receiver_id).get(
+                        "metadata_freshness") == "fresh")
                 latest_row = max(
                     connected_rows,
                     key=lambda row: row.get("sample_time") or 0,
                     default={})
                 expected_nodes.append({
                     "node_id": node_id,
-                    "receiver_id": self._csi_receiver_by_node.get(node_id),
+                    "receiver_id": receiver_id,
                     "frequency_mhz": latest_row.get("frequency_mhz"),
                     "csi_algorithm": latest_row.get(
                         "csi_algorithm", "ravenscope"),
@@ -6964,15 +7570,38 @@ class SensingEngine:
                     "shadow_phase_valid_subcarriers": latest_row.get(
                         "shadow_phase_valid_subcarriers"),
                     "connected": bool(connected_rows),
-                    "fresh": any(row.get("fresh") for row in connected_rows),
+                    "transport_connected": bool(connected_rows),
+                    "metadata_connected": metadata_communicating,
+                    "transport_fresh": any(
+                        row.get("transport_fresh", row.get("fresh"))
+                        for row in connected_rows),
+                    "measurement_fresh": any(
+                        row.get(
+                            "measurement_fresh", row.get("fresh"))
+                        for row in connected_rows),
+                    "fresh": any(
+                        row.get(
+                            "measurement_fresh", row.get("fresh"))
+                        for row in connected_rows),
                     "freshness": (
+                        "suspended" if administrative_suspension else
                         "fresh" if any(
-                            row.get("fresh") for row in connected_rows) else
+                            row.get(
+                                "measurement_fresh", row.get("fresh"))
+                            for row in connected_rows) else
                         "cached" if connected_rows else
                         "stale" if rows else "unavailable"),
                     "calibrated": bool(calibrated_rows),
+                    "calibration_ready": any(
+                        row.get(
+                            "calibration_ready", row.get("calibrated"))
+                        for row in rows),
+                    "processor_available": any(
+                        row.get("processor_available") for row in rows),
+                    "administratively_suspended": administrative_suspension,
+                    "detection_eligible": bool(detection_rows),
                     "motion_score": max(
-                        (score for row in calibrated_rows
+                        (score for row in detection_rows
                          if (score := self._csi_score_value(row)) is not None),
                         default=None),
                     "signal_quality": max(
@@ -6998,7 +7627,13 @@ class SensingEngine:
                 node.get("calibrated") for node in expected_nodes)
             csi_scores = [
                 node["motion_score"] for node in expected_nodes
-                if node.get("calibrated") and node.get("motion_score") is not None]
+                if node.get("detection_eligible") and
+                node.get("motion_score") is not None]
+            csi_measurement_fresh = any(
+                node.get("measurement_fresh") for node in expected_nodes)
+            csi_administratively_suspended = any(
+                node.get("administratively_suspended")
+                for node in expected_nodes)
             csi_qualities = [
                 node["signal_quality"] for node in expected_nodes
                 if node.get("connected") and node.get("signal_quality") is not None]
@@ -7035,20 +7670,31 @@ class SensingEngine:
                 "connection": csi_connection,
                 "configured": bool(configured_csi_count),
                 "connected": csi_connected,
-                "fresh": bool(csi_observation and csi_observation.fresh),
+                "fresh": csi_measurement_fresh,
+                "transport_fresh": bool(
+                    csi_observation and getattr(
+                        csi_observation, "transport_fresh", csi_observation.fresh)),
+                "measurement_fresh": csi_measurement_fresh,
                 "freshness": (
-                    "fresh" if csi_observation and csi_observation.fresh else
+                    "fresh" if csi_measurement_fresh else
+                    "suspended" if csi_administratively_suspended else
                     "cached" if csi_connected else
                     "stale" if expected_node_ids else "unavailable"),
                 "fresh_observations": sum(
-                    bool(node.get("fresh")) for node in expected_nodes),
+                    bool(node.get("measurement_fresh"))
+                    for node in expected_nodes),
                 "signal_quality": (
                     round(sum(csi_qualities) / len(csi_qualities), 3)
                     if csi_qualities else None),
                 "calibrated": csi_calibrated,
+                "calibration_ready": bool(expected_nodes) and all(
+                    node.get("calibration_ready") for node in expected_nodes),
                 "calibration_state": (
+                    "suspended" if csi_administratively_suspended else
                     "ready" if csi_calibrated else
                     "calibrating" if csi_connected else csi_connection),
+                "administratively_suspended": (
+                    csi_administratively_suspended),
                 "calibration_remaining": round(
                     csi_calibration_remaining, 2),
                 "motion_score": round(max(csi_scores), 4) if csi_scores else None,

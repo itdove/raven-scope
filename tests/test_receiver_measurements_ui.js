@@ -25,6 +25,9 @@ const measurementHelpers = between(
 const saveReceiverMeasurementSource = between(
   scripts, 'async function saveReceiverMeasurement(',
   'async function saveSensorAvailability(');
+const adminControlSource = between(
+  scripts, 'async function saveSensorAvailability(',
+  'async function changeCsiAlgorithm(');
 const changeCsiAlgorithmSource = between(
   scripts, 'async function changeCsiAlgorithm(',
   'async function reconcileReceiverIdentity(');
@@ -61,8 +64,8 @@ function makeMeasurementContext(overrides = {}) {
 
 function espReceiver(overrides = {}) {
   return {
-    id: 'test-esp32',
-    name: 'ESP32 CSI receiver',
+    id: 'Example receiver',
+    name: 'Example receiver',
     type: 'esp32_csi',
     enabled: true,
     csi_algorithm: 'ravenscope',
@@ -71,7 +74,7 @@ function espReceiver(overrides = {}) {
       status: 'fresh',
       metadata_freshness: 'fresh',
       monitored_source: {
-        mac: '02:00:00:00:01:04',
+        mac: '02:7F:FD:00:00:01',
         resolution: 'known',
       },
       source_transition_pending: false,
@@ -120,7 +123,7 @@ function currentSnapshot(receiver, rows = []) {
       radio_link_context_id: 'radio-current',
       metadata_status: 'fresh',
       source_transition_pending: false,
-      monitored_source_bssid: '02:00:00:00:01:04',
+      monitored_source_bssid: '02:7F:FD:00:00:01',
     }],
     sensing_measurements: rows,
     sensor_health: {
@@ -371,7 +374,7 @@ test('CSI algorithm selection remains visible while the live request is pending'
   const renderSelections = [];
   context.renderRadioMethods = () => {
     renderSelections.push(
-      context.csiAlgorithmPendingSelection.get('test-esp32') || null);
+      context.csiAlgorithmPendingSelection.get('Example receiver') || null);
   };
   let finishRequest;
   let posted;
@@ -384,13 +387,13 @@ test('CSI algorithm selection remains visible while the live request is pending'
   vm.runInContext(changeCsiAlgorithmSource, context);
 
   const pendingRequest = context.changeCsiAlgorithm(
-    'test-esp32', 'ruview_reference');
+    'Example receiver', 'ruview_reference');
   assert.equal(posted.path, '/api/csi-algorithm');
-  assert.equal(posted.payload.receiver_id, 'test-esp32');
+  assert.equal(posted.payload.receiver_id, 'Example receiver');
   assert.equal(posted.payload.algorithm, 'ruview_reference');
-  assert.equal(context.csiAlgorithmPending.has('test-esp32'), true);
+  assert.equal(context.csiAlgorithmPending.has('Example receiver'), true);
   assert.equal(
-    context.csiAlgorithmPendingSelection.get('test-esp32'), 'ruview_reference');
+    context.csiAlgorithmPendingSelection.get('Example receiver'), 'ruview_reference');
   assert.deepEqual(renderSelections, ['ruview_reference']);
 
   const select = {value: 'ravenscope', disabled: false};
@@ -427,7 +430,7 @@ test('CSI algorithm selection remains visible while the live request is pending'
   vm.runInContext(updateMeasurementPanelSource, context);
   context.updateReceiverMeasurementPanel(
     panel,
-    {id: 'test-esp32', csi_algorithm: 'ravenscope'},
+    {id: 'Example receiver', csi_algorithm: 'ravenscope'},
     {control_enabled: true, topology_config_editable: true});
   assert.equal(select.value, 'ruview_reference');
   assert.equal(select.disabled, true);
@@ -435,8 +438,8 @@ test('CSI algorithm selection remains visible while the live request is pending'
 
   finishRequest({receivers: []});
   await pendingRequest;
-  assert.equal(context.csiAlgorithmPending.has('test-esp32'), false);
-  assert.equal(context.csiAlgorithmPendingSelection.has('test-esp32'), false);
+  assert.equal(context.csiAlgorithmPending.has('Example receiver'), false);
+  assert.equal(context.csiAlgorithmPendingSelection.has('Example receiver'), false);
   assert.deepEqual(renderSelections, ['ruview_reference', null]);
   assert.match(measurementPanelSource,
     /algorithmSelect\.addEventListener\('change',\(\)=>{\s*changeCsiAlgorithm\(receiver\.id,algorithmSelect\.value\);/);
@@ -446,9 +449,9 @@ test('ESP32 RSSI lookup prefers matching source attribution and radio context', 
   const context = makeMeasurementContext();
   const receiver = espReceiver();
   const expected = {
-    receiver_id: 'test-esp32',
+    receiver_id: 'Example receiver',
     signal_type: 'rssi',
-    bssid: '02:00:00:00:01:04',
+    bssid: '02:7F:FD:00:00:01',
     source_context_id: 'radio-current',
     ts: 200,
     rssi_dbm: -71,
@@ -461,14 +464,14 @@ test('ESP32 RSSI lookup prefers matching source attribution and radio context', 
   const missingContext = {...expected, ts: 350};
   delete missingContext.source_context_id;
   const snapshot = currentSnapshot(receiver, [
-    {...expected, bssid: '02:00:00:00:01:05', ts: 300},
+    {...expected, bssid: '02:7F:FD:00:00:02', ts: 300},
     {...expected, source_context_id: 'radio-old', ts: 400},
     {...expected, receiver_id: 'other-node', ts: 500},
     missingContext,
     expected,
   ]);
   assert.equal(
-    context.receiverFrameRssiMeasurement('test-esp32', snapshot), expected);
+    context.receiverFrameRssiMeasurement('Example receiver', snapshot), expected);
   assert.match(context.receiverFrameRssiText(expected), /RSSI -71\.0 dBm/);
   assert.match(context.receiverFrameRssiText(expected), /baseline -68\.0 dBm/);
   assert.match(context.receiverFrameRssiText(expected), /deviation -3\.0 dB/);
@@ -482,11 +485,11 @@ test('ESP32 RSSI lookup accepts receiver-level rows during source transitions', 
       status: 'fresh',
       metadata_freshness: 'fresh',
       source_transition_pending: true,
-      monitored_source: {mac: '02:00:00:00:01:05', resolution: 'known'},
+      monitored_source: {mac: '02:7F:FD:00:00:02', resolution: 'known'},
     },
   });
   const expected = {
-    receiver_id: 'test-esp32',
+    receiver_id: 'Example receiver',
     signal_type: 'rssi',
     bssid: null,
     source_context_id: 'radio-transition',
@@ -496,14 +499,14 @@ test('ESP32 RSSI lookup accepts receiver-level rows during source transitions', 
   };
   const snapshot = currentSnapshot(receiver, [
     {...expected, source_context_id: 'radio-old', ts: 500},
-    {...expected, bssid: '02:00:00:00:01:05', ts: 400},
+    {...expected, bssid: '02:7F:FD:00:00:02', ts: 400},
     expected,
   ]);
   snapshot.sensing_links[0].radio_link_context_id = 'radio-transition';
   snapshot.sensing_links[0].source_transition_pending = true;
   snapshot.sensing_links[0].monitored_source_bssid = null;
   assert.equal(
-    context.receiverFrameRssiMeasurement('test-esp32', snapshot), expected);
+    context.receiverFrameRssiMeasurement('Example receiver', snapshot), expected);
 });
 
 test('per-technology telemetry uses separate persisted, readiness, and contribution fields', () => {
@@ -511,9 +514,9 @@ test('per-technology telemetry uses separate persisted, readiness, and contribut
   const receiver = espReceiver();
   receiver.measurements.rssi.communication_status='communicating';
   const rssi = {
-    receiver_id: 'test-esp32',
+    receiver_id: 'Example receiver',
     signal_type: 'rssi',
-    bssid: '02:00:00:00:01:04',
+    bssid: '02:7F:FD:00:00:01',
     source_context_id: 'radio-current',
     ts: 220,
     rssi_dbm: -71,
@@ -610,11 +613,11 @@ function makeSaveContext({fail = false} = {}) {
 test('measurement control posts both persisted flags without enabling a disabled receiver', async () => {
   const {context, calls, renderCount} = makeSaveContext();
   await vm.runInContext(
-    "saveReceiverMeasurement('test-esp32','rssi',true)", context);
+    "saveReceiverMeasurement('Example receiver','rssi',true)", context);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
     url: '/api/receiver-measurements',
     payload: {
-      receiver_id: 'test-esp32',
+      receiver_id: 'Example receiver',
       rssi_enabled: true,
       csi_enabled: true,
     },
@@ -627,9 +630,48 @@ test('measurement control posts both persisted flags without enabling a disabled
 test('measurement API failure clears pending state and exposes the error', async () => {
   const {context, calls, renderCount} = makeSaveContext({fail: true});
   await vm.runInContext(
-    "saveReceiverMeasurement('test-esp32','rssi',true)", context);
+    "saveReceiverMeasurement('Example receiver','rssi',true)", context);
   assert.equal(calls.length, 1);
   assert.equal(context.receiverError, 'receiver settings request failed');
   assert.equal(context.receiverMeasurementPending.size, 0);
   assert.equal(renderCount(), 2);
+});
+
+test('receiver and AP controls each post only their own administrative state', async () => {
+  const requests = [];
+  const context = {
+    lastSnap: {},
+    receiverPending: new Set(),
+    accessPointPending: new Set(),
+    receiverError: '',
+    accessPointError: '',
+    renderRadioMethods() {},
+    renderBssidStatuses() {},
+    postControlledJson: async (path, payload) => {
+      requests.push({path, payload});
+      return {};
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(adminControlSource, context);
+  const receiver = {id: 'receiver-zero-links'};
+  await context.saveSensorAvailability(receiver, [], false);
+  await context.saveSensorAvailability(receiver, [{
+    id: 'single-link', measurement: 'rssi',
+  }], true);
+  await context.saveSensorAvailability(receiver, [
+    {id: 'rssi-link', measurement: 'rssi'},
+    {id: 'csi-link', measurement: 'csi'},
+  ], false);
+  await context.saveAccessPointEnabled('ap-stable-id', false);
+
+  assert.deepEqual(requests.map(request => request.path), [
+    '/api/receiver', '/api/receiver', '/api/receiver', '/api/access-point',
+  ]);
+  assert.deepEqual({...requests[0].payload}, {
+    receiver_id: 'receiver-zero-links', enabled: false,
+  });
+  assert.deepEqual({...requests[3].payload}, {
+    access_point_id: 'ap-stable-id', enabled: false,
+  });
 });

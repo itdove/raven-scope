@@ -306,6 +306,8 @@ class CsiObservation:
     identity_mismatch_counts: dict = field(default_factory=dict)
     quarantined_receivers: list = field(default_factory=list)
     unbound_receiver_packets: int = 0
+    transport_fresh: bool = False
+    measurement_fresh: bool = False
 
 
 def _float32(value: float) -> float:
@@ -552,6 +554,19 @@ class RuViewReferenceProcessor:
             if math.isfinite(weighted) else 1.0)
         return self.motion_score
 
+    def reset_motion_window(self) -> None:
+        """Drop pre-suspension motion evidence without changing calibration."""
+        self.phase_history.clear()
+        self.motion_energy = 0.0
+        self.motion_score = 0.0
+        self.phase_window_count = 0
+        self.primary_subcarrier = None
+        self.primary_phase = None
+        self.primary_variance = None
+        self.last_top_k_variances = ()
+        self.presence_detected = False
+        self.presence_below_count = 0
+
     def push(self, frame: CsiFrame, update_calibration: bool = True) -> None:
         # edge_processing.c sees iq_len / 2 flat pairs and truncates to the
         # target's EDGE_MAX_SUBCARRIERS. It does not split antennas.
@@ -714,6 +729,32 @@ class _NodeCalibration:
         if self.ruview is not None:
             self.ruview.set_score_anchor(value)
             self.motion_score = self.ruview.normalized_score()
+
+    def reset_transient_measurements(self) -> None:
+        """Discard cached motion evidence while retaining learned calibration."""
+        self.previous = None
+        self.motion_score = 0.0
+        self.log_amplitude_delta = None
+        self.log_amplitude_delta_p10 = None
+        self.log_amplitude_delta_p90 = None
+        self.log_amplitude_delta_max = None
+        self.motion_delta_threshold = None
+        self.motion_delta_saturation = None
+        self._shadow_layout = None
+        self._shadow_history.clear()
+        self._shadow_sum = None
+        self._shadow_sum_squares = None
+        self._shadow_previous_amplitudes = None
+        self._shadow_phase_history.clear()
+        self._shadow_previous_sanitized_phase = None
+        self.shadow_history_frames = 0
+        self.shadow_log_amplitude_variance = None
+        self.shadow_normalized_change = None
+        self.shadow_phase_circular_variance = None
+        self.shadow_phase_change_rms = None
+        self.shadow_phase_valid_subcarriers = None
+        if self.ruview is not None:
+            self.ruview.reset_motion_window()
 
     def _push_shadow_diagnostics(self, frame: CsiFrame,
                                  current: Tuple[float, ...]) -> None:
@@ -1087,6 +1128,7 @@ class CsiUdpBackend(CaptureBackend):
         self._last_fresh = False
         self._fresh_node_ids = set()
         self._fresh_measurement_keys = set()
+        self._resume_pending_nodes = set()
         self._protocol_frames = {}
         self._persisted_calibrations = {}
         self._pending_calibration_records = {}
@@ -1156,6 +1198,8 @@ class CsiUdpBackend(CaptureBackend):
                     definition.get("csi_enabled", True) is True),
                 "rssi_enabled": (
                     definition.get("rssi_enabled", True) is True),
+                "processing_suspended": (
+                    definition.get("processing_suspended", False) is True),
                 "algorithm": definition.get("algorithm", "ravenscope"),
                 "ruview_top_k": definition.get("ruview_top_k", 8),
                 "ruview_presence_threshold": definition.get(
@@ -1378,6 +1422,8 @@ class CsiUdpBackend(CaptureBackend):
                     definition.get("csi_enabled", True) is True),
                 "rssi_enabled": (
                     definition.get("rssi_enabled", True) is True),
+                "processing_suspended": (
+                    definition.get("processing_suspended", False) is True),
                 "algorithm": algorithm,
                 "ruview_top_k": top_k,
                 "ruview_presence_threshold": presence_threshold,
@@ -1413,7 +1459,8 @@ class CsiUdpBackend(CaptureBackend):
                 return None
             return {
                 key: value for key, value in definition.items()
-                if key not in ("csi_enabled", "rssi_enabled")
+                if key not in (
+                    "csi_enabled", "rssi_enabled", "processing_suspended")
             }
 
         changed_node_ids = {
@@ -1421,12 +1468,38 @@ class CsiUdpBackend(CaptureBackend):
             if calibration_policy(previous.get(node_id)) !=
             calibration_policy(normalized.get(node_id))
         }
+        processing_gate_changed = {
+            node_id for node_id in set(previous) & set(normalized)
+            if (
+                previous[node_id].get("csi_enabled") is not
+                normalized[node_id].get("csi_enabled") or
+                previous[node_id].get("processing_suspended") is not
+                normalized[node_id].get("processing_suspended")
+            )
+        }
+        for node_id in processing_gate_changed:
+            was_enabled = (
+                previous[node_id].get("csi_enabled") is True and
+                previous[node_id].get("processing_suspended") is not True)
+            is_enabled = (
+                normalized[node_id].get("csi_enabled") is True and
+                normalized[node_id].get("processing_suspended") is not True)
+            if not was_enabled and is_enabled:
+                self._resume_pending_nodes.add(node_id)
+            elif not is_enabled:
+                self._resume_pending_nodes.discard(node_id)
+        self._resume_pending_nodes.intersection_update(normalized)
         self._nodes = {
             key: node for key, node in self._nodes.items()
-            if key in normalized and
-            normalized[key].get("csi_enabled") is True and
-            key not in changed_node_ids
+            if key in normalized and key not in changed_node_ids
         }
+        for node_id in processing_gate_changed:
+            node = self._nodes.get(node_id)
+            if node is not None:
+                # Administrative gates do not change radio identity or
+                # receiver communication. Preserve calibration and require
+                # fresh processor input before motion can contribute again.
+                node.reset_transient_measurements()
         for node_id in changed_node_ids:
             self._pending_calibration_records.pop(node_id, None)
             self._calibration_restore_status.pop(node_id, None)
@@ -1625,10 +1698,28 @@ class CsiUdpBackend(CaptureBackend):
                     if frame.node_id not in self.allow_node_ids:
                         self._rejected_frames["node_id"] += 1
                         continue
-                    if not self._source_allowed(source[0], frame.node_id):
-                        self._rejected_frames["source_ip"] += 1
-                        continue
+                if not self._source_allowed(source[0], frame.node_id):
+                    self._rejected_frames["source_ip"] += 1
+                    continue
                 now = time.monotonic()
+                if frame.node_id in self._resume_pending_nodes:
+                    previous_node = self._nodes.get(frame.node_id)
+                    incoming_layout = {
+                        "antennas": frame.antennas,
+                        "subcarriers": frame.subcarriers,
+                        "frequency_mhz": frame.frequency_mhz,
+                        "ppdu_type": frame.ppdu_type,
+                    }
+                    if (previous_node is not None and
+                            previous_node.frame_layout() != incoming_layout):
+                        # Re-enter the existing saved-record compatibility
+                        # path with the new frame layout instead of reusing a
+                        # processor learned under a different PHY layout.
+                        self._nodes.pop(frame.node_id, None)
+                        self._calibration_restore_status.pop(
+                            frame.node_id, None)
+                        self._calibration_started_nodes.discard(frame.node_id)
+                    self._resume_pending_nodes.discard(frame.node_id)
                 previous = self._last_sequences.get(frame.node_id)
                 rebooted = False
                 sequence_advance = None
@@ -1663,7 +1754,6 @@ class CsiUdpBackend(CaptureBackend):
                 self._accepted_frames += 1
                 self._last_fresh = True
                 self._fresh_node_ids.add(measurement_key)
-                self._fresh_measurement_keys.add(measurement_key)
                 if measurement_key not in self.node_configurations:
                     # The ADR-018 frame is protocol-validated and its receiver
                     # RSSI remains available, but disabled CSI motion
@@ -1674,6 +1764,14 @@ class CsiUdpBackend(CaptureBackend):
                     # Preserve the validated receiver-level RSSI/transport
                     # observation without advancing CSI processor state.
                     continue
+                if self.node_configurations[measurement_key].get(
+                        "processing_suspended") is True:
+                    # AP administration is a RavenScope processing-boundary
+                    # gate based only on its fresh effective-source context.
+                    # Keep authorized transport/RSSI telemetry and calibration
+                    # state, but do not advance the CSI processor.
+                    continue
+                self._fresh_measurement_keys.add(measurement_key)
                 node = self._nodes.get(measurement_key)
                 if node is None:
                     definition = self.node_configurations[frame.node_id]
@@ -1711,7 +1809,7 @@ class CsiUdpBackend(CaptureBackend):
                                 node=node)
                     saved_floor = self._persisted_calibrations.pop(
                         measurement_key, None)
-                    if (saved_floor is not None and
+                    if (saved_floor is not None and saved_record is None and
                             definition["algorithm"] == "ravenscope"):
                         node.restore(saved_floor)
                     self._nodes[measurement_key] = node
@@ -1753,18 +1851,44 @@ class CsiUdpBackend(CaptureBackend):
         now = time.monotonic()
         active = [
             (key, node) for key, node in self._nodes.items()
-            if now - node.last_seen <= self.stale_after
+            if (now - node.last_seen <= self.stale_after and
+                self.node_configurations.get(key, {}).get(
+                    "csi_enabled") is True and
+                self.node_configurations.get(key, {}).get(
+                    "processing_suspended") is not True)
         ]
         age = (now - self._last_valid_at
                if self._last_valid_at is not None else None)
-        connected = bool(active) and age is not None and age <= self.stale_after
-        calibrated = connected and all(node.calibrated for _key, node in active)
+        transport_active = [
+            (key, state) for key, state in self._protocol_frames.items()
+            if (key in self.node_configurations and
+                now - state["last_seen"] <= self.stale_after)
+        ]
+        connected = bool(transport_active)
+        measurement_fresh = bool(self._fresh_measurement_keys)
+        calibrated = bool(active) and connected and all(
+            node.calibrated for _key, node in active)
         node_health = {}
         measurements = []
         for node_id, node in self._nodes.items():
             node_age = max(0.0, now - node.last_seen)
-            node_connected = node_age <= self.stale_after
+            protocol_state = self._protocol_frames.get(node_id)
+            transport_age = (
+                max(0.0, now - protocol_state["last_seen"])
+                if protocol_state is not None else node_age)
+            node_connected = transport_age <= self.stale_after
             measurement_key = node_id
+            definition = self.node_configurations.get(node_id, {})
+            processing_suspended = (
+                definition.get("processing_suspended") is True)
+            processing_enabled = (
+                definition.get("csi_enabled") is True and
+                not processing_suspended)
+            node_measurement_fresh = (
+                measurement_key in self._fresh_measurement_keys and
+                processing_enabled)
+            detection_eligible = (
+                node_measurement_fresh and node.calibrated)
             restore_status = self._calibration_restore_status.get(
                 node_id, {})
             required_samples = (
@@ -1812,16 +1936,34 @@ class CsiUdpBackend(CaptureBackend):
                 "node_id": node_id,
                 "protocol": "ADR-018",
                 "attribution_level": "receiver",
-                "fresh": measurement_key in self._fresh_measurement_keys,
+                "fresh": node_id in self._fresh_node_ids,
                 "connected": node_connected,
-                "calibrated": node_connected and node.calibrated,
+                "transport_fresh": node_id in self._fresh_node_ids,
+                "measurement_fresh": node_measurement_fresh,
+                "processing_suspended": processing_suspended,
+                "csi_processing_enabled": processing_enabled,
+                "processor_available": True,
+                "calibration_ready": node.calibrated,
+                "detection_eligible": detection_eligible,
+                "freshness": (
+                    "suspended" if processing_suspended else
+                    "fresh" if node_measurement_fresh else
+                    "cached" if node_connected and
+                    node_age <= self.stale_after else
+                    "stale" if node_connected else "unavailable"),
+                "calibrated": (
+                    node_connected and node.calibrated and processing_enabled),
                 "calibration_state": (
-                    "ready" if node_connected and node.calibrated else
-                    "calibrating" if node_connected else "disconnected"),
+                    "suspended" if processing_suspended else
+                    "ready" if node_connected and node.calibrated and
+                    processing_enabled else
+                    "calibrating" if node_connected and processing_enabled else
+                    "disabled" if not processing_enabled else "disconnected"),
                 "calibration_remaining": (
                     max(0.0, node.calibration_seconds -
                         (now - node.started_at))
-                    if (node_connected and not node.calibrated and
+                    if (node_connected and processing_enabled and
+                        not node.calibrated and
                         node.algorithm == "ravenscope") else 0.0),
                 "calibration_persistence_status": (
                     self._calibration_restore_status.get(
@@ -1872,9 +2014,11 @@ class CsiUdpBackend(CaptureBackend):
                 "ruview_sanitized_input_frames": (
                     node.ruview.sanitized_input_frames if node.ruview else 0),
                 "signal_quality": node.signal_quality if node_connected else None,
-                "motion_score": node.motion_score if node_connected else None,
-                "sample_age": node_age if node_connected else None,
-                "sample_time": node.last_seen if node_connected else None,
+                "motion_score": (
+                    node.motion_score if detection_eligible else None),
+                "sample_age": node_age if node_age <= self.stale_after else None,
+                "sample_time": (
+                    node.last_seen if node_age <= self.stale_after else None),
                 "antennas": node.antennas if node_connected else None,
                 "subcarriers": node.subcarriers if node_connected else 0,
                 "previous_antennas": node.previous_antennas,
@@ -1924,11 +2068,18 @@ class CsiUdpBackend(CaptureBackend):
             measurements.append(row)
             aggregate = node_health.setdefault(node_id, {
                 "fresh": False, "connected": False, "calibrated": False,
+                "transport_fresh": False, "measurement_fresh": False,
+                "processing_suspended": False, "processor_available": False,
+                "calibration_ready": False, "detection_eligible": False,
                 "signal_quality": None, "motion_score": None,
                 "sample_age": None, "subcarriers": 0,
                 "calibration_remaining": 0.0,
             })
             for key in (
+                    "freshness", "transport_fresh", "measurement_fresh",
+                    "processing_suspended", "csi_processing_enabled",
+                    "processor_available", "calibration_ready",
+                    "detection_eligible",
                     "antennas", "subcarriers", "previous_antennas",
                     "previous_subcarriers", "previous_frequency_mhz",
                     "previous_ppdu_type", "previous_frame_flags",
@@ -1969,16 +2120,32 @@ class CsiUdpBackend(CaptureBackend):
                     "shadow_phase_valid_subcarriers"):
                 aggregate[key] = row[key]
             aggregate["fresh"] = aggregate["fresh"] or row["fresh"]
+            aggregate["transport_fresh"] = (
+                aggregate["transport_fresh"] or row["transport_fresh"])
+            aggregate["measurement_fresh"] = (
+                aggregate["measurement_fresh"] or row["measurement_fresh"])
+            aggregate["processing_suspended"] = (
+                aggregate["processing_suspended"] or
+                row["processing_suspended"])
+            aggregate["processor_available"] = (
+                aggregate["processor_available"] or row["processor_available"])
+            aggregate["calibration_ready"] = (
+                aggregate["calibration_ready"] or row["calibration_ready"])
+            aggregate["detection_eligible"] = (
+                aggregate["detection_eligible"] or row["detection_eligible"])
             aggregate["connected"] = aggregate["connected"] or node_connected
             aggregate["calibrated"] = aggregate["calibrated"] or row["calibrated"]
             if node_connected:
                 aggregate["signal_quality"] = max(
                     aggregate["signal_quality"] or 0.0, node.signal_quality)
+            if detection_eligible:
                 aggregate["motion_score"] = max(
                     aggregate["motion_score"] or 0.0, node.motion_score)
+            if node_age <= self.stale_after:
                 aggregate["sample_age"] = min(
                     aggregate["sample_age"] if aggregate["sample_age"] is not None
                     else node_age, node_age)
+            if node_connected:
                 aggregate["subcarriers"] = max(
                     aggregate["subcarriers"], node.subcarriers)
             aggregate["calibration_remaining"] = max(
@@ -1990,14 +2157,33 @@ class CsiUdpBackend(CaptureBackend):
             frame = protocol_state["frame"]
             node_age = max(0.0, now - protocol_state["last_seen"])
             node_connected = node_age <= self.stale_after
+            definition = self.node_configurations.get(node_id, {})
+            processing_suspended = (
+                definition.get("processing_suspended") is True)
+            processing_enabled = (
+                definition.get("csi_enabled") is True and
+                not processing_suspended)
             measurements.append({
                 "node_id": node_id,
                 "protocol": "ADR-018",
                 "attribution_level": "receiver",
                 "fresh": node_id in self._fresh_node_ids,
                 "connected": node_connected,
+                "transport_fresh": node_id in self._fresh_node_ids,
+                "measurement_fresh": False,
+                "processing_suspended": processing_suspended,
+                "processor_available": False,
+                "calibration_ready": False,
+                "detection_eligible": False,
                 "calibrated": False,
-                "calibration_state": "disabled",
+                "calibration_state": (
+                    "suspended" if processing_suspended else
+                    "disabled" if not processing_enabled else "calibrating"),
+                "freshness": (
+                    "suspended" if processing_suspended else
+                    "fresh" if node_connected and node_id in
+                    self._fresh_node_ids else
+                    "cached" if node_connected else "unavailable"),
                 "calibration_remaining": 0.0,
                 "calibration_progress_status": "measurement_disabled",
                 "calibration_blocker_reason": (
@@ -2028,9 +2214,10 @@ class CsiUdpBackend(CaptureBackend):
         quality = (
             sum(node.signal_quality for _key, node in active) / len(active)
             if active else None)
-        score = max(scores) if scores else (0.0 if connected else None)
+        score = max(scores) if scores else None
         state = (
             "ready" if calibrated else
+            "suspended" if connected and not active else
             "calibrating" if connected else
             "unconfigured" if not (
                 self.allow_node_ids or self.receiver_configurations) else
@@ -2070,7 +2257,9 @@ class CsiUdpBackend(CaptureBackend):
             identity_mismatch_packets=self._identity_mismatch_packets,
             identity_mismatch_counts=dict(self._identity_mismatch_counts),
             quarantined_receivers=sorted(self._identity_quarantined),
-            unbound_receiver_packets=self._unbound_receiver_packets)
+            unbound_receiver_packets=self._unbound_receiver_packets,
+            transport_fresh=bool(self._fresh_node_ids),
+            measurement_fresh=measurement_fresh)
 
     def close(self) -> None:
         if self._iq_capture is not None:

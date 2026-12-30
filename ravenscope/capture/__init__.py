@@ -50,8 +50,22 @@ class _FilteredBackend(CaptureBackend):
 
     def set_access_point_inventory(self, access_points) -> None:
         """Replace the authorized transmitter inventory without rebuilding."""
-        by_bssid = normalize_ap_allowlist(access_points)
-        locations = normalize_ap_locations(access_points)
+        try:
+            by_bssid = normalize_ap_allowlist(access_points)
+            locations = normalize_ap_locations(access_points)
+        except ValueError:
+            # Keep a Linux inner backend in its explicit deny-all state if a
+            # live inventory update is malformed.
+            setter = getattr(self._inner, "set_access_point_inventory", None)
+            if setter:
+                try:
+                    setter({})
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            self._physical_ap_by_bssid = {}
+            self._ap_location_by_bssid = {}
+            self.physical_ap_mode = True
+            raise
         setter = getattr(self._inner, "set_access_point_inventory", None)
         if setter:
             setter(access_points)
@@ -204,11 +218,12 @@ def select_backend(kind: str = "auto", iface: Optional[str] = None,
         raise RuntimeError(f"Invalid AP/BSSID allowlist: {exc}") from exc
 
     normalized_access_points = access_points
-    if ap_by_bssid and allow_ssids:
+    if ap_by_bssid is not None and allow_ssids:
         raise RuntimeError("configured access points cannot be combined with --allow-ssid")
 
+    has_ap_inventory = access_points is not None
     if strict_own_network:
-        if not normalized_allow_bssids and not ap_by_bssid:
+        if not normalized_allow_bssids and not has_ap_inventory:
             raise RuntimeError(
                 "--strict-own-network requires --allow-bssid or --config")
         if not sys.platform.startswith("linux"):
@@ -230,7 +245,7 @@ def select_backend(kind: str = "auto", iface: Optional[str] = None,
             allow_ssids=allow_ssids, allow_bssids=normalized_allow_bssids,
             access_points=normalized_access_points)
 
-    if ap_by_bssid:
+    if has_ap_inventory:
         if not sys.platform.startswith("linux") or kind not in ("auto", "linux"):
             raise RuntimeError("configured access points are supported only by Linux")
         backend = LinuxBackend(

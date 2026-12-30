@@ -32,6 +32,119 @@ CALIBRATION_ALGORITHM_VERSIONS = {
 }
 
 
+class _AtomicAdminSettingsStore:
+    """Shared safe loading and atomic replacement for admin sidecars."""
+
+    def __init__(self, path: str, prefix: str):
+        self.path = os.path.abspath(os.path.expanduser(path))
+        self._prefix = prefix
+        self._lock = threading.RLock()
+        self._loaded_once = False
+        self._last_good = None
+        self.load_status = "uninitialized"
+        self.load_error = None
+
+    @property
+    def has_validated_configuration(self) -> bool:
+        return self._last_good is not None
+
+    def _load_validated(self, default, validator):
+        with self._lock:
+            try:
+                with open(self.path, "r", encoding="utf-8") as stream:
+                    data = json.load(stream)
+            except FileNotFoundError:
+                if self._last_good is not None:
+                    self.load_status = "missing_after_initialization"
+                    self.load_error = (
+                        f"Settings file disappeared: {self.path}. "
+                        "The validated in-memory configuration is being used; "
+                        "restore the file before changing these settings.")
+                    self._loaded_once = True
+                    return copy.deepcopy(self._last_good)
+                self.load_status = "missing"
+                self.load_error = None
+                self._loaded_once = True
+                return copy.deepcopy(default)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self.load_status = "malformed"
+                self.load_error = (
+                    f"Malformed settings file {self.path}: {exc}. "
+                    "The file was preserved. Correct it or restore a valid "
+                    "backup before changing these settings.")
+            except OSError as exc:
+                self.load_status = "unreadable"
+                self.load_error = (
+                    f"Settings file {self.path} is unreadable: {exc}. "
+                    "The file was preserved. Restore read access before "
+                    "changing these settings.")
+            else:
+                try:
+                    normalized = validator(data)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    self.load_status = "malformed"
+                    self.load_error = (
+                        f"Invalid settings in {self.path}: {exc}. "
+                        "The file was preserved. Correct it or restore a "
+                        "valid backup before changing these settings.")
+                else:
+                    self._last_good = copy.deepcopy(normalized)
+                    self.load_status = "valid"
+                    self.load_error = None
+                    self._loaded_once = True
+                    return normalized
+
+            self._loaded_once = True
+            return copy.deepcopy(
+                self._last_good if self._last_good is not None else default)
+
+    def _write_atomic(self, data, normalized) -> None:
+        with self._lock:
+            if not self._loaded_once:
+                # Inspect the path before the first write so an invalid file is
+                # never silently replaced by defaults.
+                self._load_validated({}, self._validate_data)
+            if self.load_error:
+                raise OSError(self.load_error)
+            parent = os.path.dirname(self.path) or "."
+            os.makedirs(parent, mode=0o700, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(
+                prefix=f".{self._prefix}-", suffix=".tmp", dir=parent)
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(descriptor, 0o600)
+                with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                    json.dump(
+                        data, stream, sort_keys=True, allow_nan=False)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, self.path)
+                try:
+                    os.chmod(self.path, 0o600)
+                except OSError:
+                    pass
+                if hasattr(os, "O_DIRECTORY"):
+                    directory_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+            except Exception:
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+            self._last_good = copy.deepcopy(normalized)
+            self._loaded_once = True
+            self.load_status = "valid"
+            self.load_error = None
+
+
 class ArmStateStore:
     """Atomically persist only the armed flag and its start timestamp."""
 
@@ -150,35 +263,46 @@ class AlarmSettingsStore:
             raise
 
 
-class BssidSettingsStore:
+class BssidSettingsStore(_AtomicAdminSettingsStore):
     """Persist disabled BSSID paths, scoped to their receiving RSSI sensor."""
 
     def __init__(self, path: str):
-        self.path = os.path.abspath(os.path.expanduser(path))
+        super().__init__(path, "ravenscope-bssids")
 
     def load(self) -> set:
         by_receiver = self.load_by_receiver()
         return set().union(*by_receiver.values()) if by_receiver else set()
 
     def load_by_receiver(self) -> dict:
-        try:
-            with open(self.path, "r", encoding="utf-8") as stream:
-                data = json.load(stream)
-        except (OSError, ValueError, TypeError):
-            return {}
+        return self._load_validated({}, self._validate_data)
+
+    @classmethod
+    def _validate_data(cls, data) -> dict:
         if not isinstance(data, dict):
-            return {}
+            raise ValueError("the root value must be an object")
+        allowed = {"disabled_bssids", "disabled_bssids_by_receiver"}
+        if set(data) - allowed:
+            raise ValueError("unsupported BSSID settings fields")
         result = {}
-        configured = data.get("disabled_bssids_by_receiver")
-        if isinstance(configured, dict):
-            for receiver_id, values in configured.items():
-                if not isinstance(receiver_id, str) or not isinstance(values, list):
-                    continue
-                result[receiver_id] = self._normalize(values)
-        legacy = data.get("disabled_bssids", ())
-        if isinstance(legacy, list):
-            result["*"] = self._normalize(legacy)
-        return {receiver: values for receiver, values in result.items() if values}
+        legacy = data.get("disabled_bssids", [])
+        if not isinstance(legacy, list):
+            raise ValueError("disabled_bssids must be an array")
+        if legacy:
+            result["*"] = cls._normalize_strict(legacy)
+        configured = data.get("disabled_bssids_by_receiver", {})
+        if not isinstance(configured, dict):
+            raise ValueError("disabled_bssids_by_receiver must be an object")
+        for receiver_id, values in configured.items():
+            if not isinstance(receiver_id, str) or not receiver_id:
+                raise ValueError("receiver IDs must be non-empty strings")
+            if not isinstance(values, list):
+                raise ValueError(
+                    f"disabled BSSIDs for receiver {receiver_id!r} must be an array")
+            normalized = cls._normalize_strict(values)
+            if normalized:
+                result[receiver_id] = (
+                    result.get(receiver_id, set()) | normalized)
+        return result
 
     @staticmethod
     def _normalize(values) -> set:
@@ -190,104 +314,115 @@ class BssidSettingsStore:
                 continue
         return normalized
 
+    @staticmethod
+    def _normalize_strict(values) -> set:
+        normalized = set()
+        for bssid in values:
+            try:
+                normalized.add(normalize_bssid(bssid))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "disabled BSSIDs must be valid MAC addresses") from exc
+        return normalized
+
     def save(self, disabled_bssids) -> None:
-        normalized = sorted({normalize_bssid(bssid) for bssid in disabled_bssids})
-        self._write({"disabled_bssids": normalized})
+        values = self._normalize_strict(list(disabled_bssids))
+        normalized = {"*": values} if values else {}
+        self._write_atomic(
+            {"disabled_bssids": sorted(values)}, normalized)
 
     def save_by_receiver(self, disabled_bssids_by_receiver) -> None:
-        normalized = {
-            receiver_id: sorted({
-                normalize_bssid(bssid) for bssid in bssids
-            })
-            for receiver_id, bssids in disabled_bssids_by_receiver.items()
-            if bssids
+        if not isinstance(disabled_bssids_by_receiver, dict):
+            raise ValueError("disabled BSSID paths must be an object")
+        normalized = {}
+        for receiver_id, bssids in disabled_bssids_by_receiver.items():
+            if not isinstance(receiver_id, str) or not receiver_id:
+                raise ValueError("receiver IDs must be non-empty strings")
+            values = self._normalize_strict(list(bssids))
+            if values:
+                normalized[receiver_id] = values
+        data = {
+            "disabled_bssids_by_receiver": {
+                receiver_id: sorted(values)
+                for receiver_id, values in sorted(normalized.items())
+            }
         }
-        self._write({"disabled_bssids_by_receiver": normalized})
-
-    def _write(self, data) -> None:
-        parent = os.path.dirname(self.path) or "."
-        os.makedirs(parent, mode=0o700, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=".ravenscope-bssids-", suffix=".tmp", dir=parent)
-        try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(descriptor, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(data, stream, sort_keys=True, allow_nan=False)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-            try:
-                os.chmod(self.path, 0o600)
-            except OSError:
-                pass
-            if hasattr(os, "O_DIRECTORY"):
-                directory_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
-        except Exception:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        self._write_atomic(data, normalized)
 
 
-class ReceiverSettingsStore:
+class ReceiverSettingsStore(_AtomicAdminSettingsStore):
     """Persist receiver IDs that are disabled in the dashboard."""
 
     def __init__(self, path: str):
-        self.path = os.path.abspath(os.path.expanduser(path))
+        super().__init__(path, "ravenscope-receivers")
 
     def load(self) -> set:
-        try:
-            with open(self.path, "r", encoding="utf-8") as stream:
-                data = json.load(stream)
-        except (OSError, ValueError, TypeError):
-            return set()
-        disabled = data.get("disabled_receivers", ()) if isinstance(data, dict) else ()
-        return {
-            receiver_id for receiver_id in disabled
-            if isinstance(receiver_id, str) and receiver_id
-        } if isinstance(disabled, list) else set()
+        return self._load_validated(set(), self._validate_data)
+
+    @staticmethod
+    def _validate_data(data) -> set:
+        if not isinstance(data, dict):
+            raise ValueError("the root value must be an object")
+        if set(data) - {"disabled_receivers"}:
+            raise ValueError("unsupported receiver settings fields")
+        disabled = data.get("disabled_receivers", [])
+        if not isinstance(disabled, list) or any(
+                not isinstance(receiver_id, str) or not receiver_id
+                for receiver_id in disabled):
+            raise ValueError(
+                "disabled_receivers must contain non-empty receiver IDs")
+        return set(disabled)
 
     def save(self, disabled_receivers) -> None:
-        normalized = sorted({
-            receiver_id for receiver_id in disabled_receivers
-            if isinstance(receiver_id, str) and receiver_id
-        })
-        parent = os.path.dirname(self.path) or "."
-        os.makedirs(parent, mode=0o700, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=".ravenscope-receivers-", suffix=".tmp", dir=parent)
-        try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(descriptor, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump({"disabled_receivers": normalized}, stream, sort_keys=True)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-            try:
-                os.chmod(self.path, 0o600)
-            except OSError:
-                pass
-        except Exception:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        receiver_ids = list(disabled_receivers)
+        if any(not isinstance(receiver_id, str) or not receiver_id
+               for receiver_id in receiver_ids):
+            raise ValueError("disabled receiver IDs must be non-empty strings")
+        normalized = set(receiver_ids)
+        data = {"disabled_receivers": sorted(normalized)}
+        self._write_atomic(data, normalized)
+
+
+class AccessPointSettingsStore(_AtomicAdminSettingsStore):
+    """Persist disabled AP administrative preferences by stable topology ID."""
+
+    VERSION = 1
+
+    def __init__(self, path: str):
+        super().__init__(path, "ravenscope-access-points")
+
+    def load(self) -> set:
+        return self._load_validated(set(), self._validate_data)
+
+    @classmethod
+    def _validate_data(cls, data) -> set:
+        if not isinstance(data, dict):
+            raise ValueError("the root value must be an object")
+        if set(data) != {"version", "disabled_access_points"}:
+            raise ValueError(
+                "expected version and disabled_access_points fields")
+        if (type(data.get("version")) is not int or
+                data.get("version") != cls.VERSION):
+            raise ValueError("unsupported access-point settings version")
+        disabled = data.get("disabled_access_points")
+        if (not isinstance(disabled, list) or any(
+                not isinstance(ap_id, str) or not ap_id for ap_id in disabled)):
+            raise ValueError(
+                "disabled_access_points must contain non-empty stable IDs")
+        return set(disabled)
+
+    def save(self, disabled_access_points) -> None:
+        access_point_ids = list(disabled_access_points)
+        if any(not isinstance(ap_id, str) or not ap_id
+               for ap_id in access_point_ids):
+            raise ValueError(
+                "disabled access-point IDs must be non-empty strings")
+        normalized = set(access_point_ids)
+        data = {
+            "version": self.VERSION,
+            "disabled_access_points": sorted(normalized),
+        }
+        self._write_atomic(data, normalized)
 
 
 class SensingSettingsStore:

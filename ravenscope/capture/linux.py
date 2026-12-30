@@ -130,10 +130,21 @@ class LinuxBackend(CaptureBackend):
 
     def set_access_point_inventory(self, access_points) -> None:
         """Atomically replace the authorized transmitter inventory."""
-        self._allow_ap_by_bssid = normalize_ap_allowlist(access_points)
-        self._ap_location_by_bssid = normalize_ap_locations(access_points)
-        self._rssi_bssids = set(self._allow_ap_by_bssid or ())
-        self.physical_ap_mode = self._allow_ap_by_bssid is not None
+        try:
+            by_bssid = normalize_ap_allowlist(access_points)
+            locations = normalize_ap_locations(access_points)
+        except ValueError:
+            # An invalid explicit inventory is not permission to keep using
+            # the unrestricted Linux capture mode.
+            self._allow_ap_by_bssid = {}
+            self._ap_location_by_bssid = {}
+            self._rssi_bssids = set()
+            self.physical_ap_mode = True
+            raise
+        self._allow_ap_by_bssid = by_bssid
+        self._ap_location_by_bssid = locations
+        self._rssi_bssids = set(by_bssid or ())
+        self.physical_ap_mode = by_bssid is not None
 
     @property
     def description(self) -> str:
@@ -210,6 +221,11 @@ class LinuxBackend(CaptureBackend):
         return None
 
     def read(self) -> Optional[Sample]:
+        # An explicitly empty physical-AP inventory is deny-all. Return before
+        # invoking nmcli/iw capture commands; in particular, do not fall
+        # through to the unrestricted neighbor-list path.
+        if self.physical_ap_mode and not self._allow_ap_by_bssid:
+            return None
         if self.strict_own_network:
             return self._read_iw_strict()
         if self._mode == "nmcli":

@@ -226,7 +226,9 @@ body{
 .route-status.cached,.route-status.recent{color:var(--dim)}
 .route-status.stale{color:var(--crit)}
 .route-status.unavailable{color:var(--faint)}
-.route-status.not-seen,.route-status.no-sample,.route-status.disabled{color:var(--faint)}
+.route-status.not-seen,.route-status.no-sample,.route-status.disabled,
+.route-status.unconfigured{color:var(--faint)}
+.route-status.suspended{color:var(--amber)}
 .radio-method-controls{display:flex;align-items:center;gap:6px}
 .radio-method-controls select,.radio-method-controls input,.radio-method-controls button{
   min-height:36px;border:1px solid var(--stroke-hi);border-radius:8px;background:#101622;
@@ -734,7 +736,15 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
 .links{display:grid; gap:10px}
 .ap-group{display:grid;gap:8px;padding:10px 11px;border:1px solid var(--stroke);
   border-radius:13px;background:rgba(255,255,255,.025)}
-.ap-group-head{font-size:12px;font-weight:650;letter-spacing:.25px;color:var(--text)}
+.ap-group-head{display:flex;align-items:center;justify-content:space-between;
+  gap:10px;flex-wrap:wrap;font-size:12px;font-weight:650;
+  letter-spacing:.25px;color:var(--text)}
+.access-point-admin-toggle{display:flex;align-items:center;gap:6px;
+  color:var(--dim);font-size:9px;font-weight:500;letter-spacing:0}
+.access-point-admin-toggle input{width:16px;height:16px;margin:0;
+  accent-color:var(--teal)}
+.access-point-route-summary{color:var(--faint);font:8px var(--mono);
+  line-height:1.45;overflow-wrap:anywhere}
 .ap-location{font-size:10px;color:var(--faint);margin-top:-5px}
 .ap-band-group{display:grid;gap:7px;padding-top:7px;border-top:1px solid rgba(255,255,255,.06)}
 .ap-band-head{font-family:var(--mono);font-size:9px;letter-spacing:1px;
@@ -3529,6 +3539,8 @@ let receiverIdentityPending = new Set();
 let csiAlgorithmPending = new Set();
 let csiAlgorithmPendingSelection = new Map();
 let receiverError = '';
+let accessPointPending = new Set();
+let accessPointError = '';
 let bssidTogglePending = new Set();
 let bssidToggleError = '';
 let alarmSettingsDraft = null;
@@ -5039,43 +5051,33 @@ async function saveSensorAvailability(receiver,links,enabled){
   receiverPending.add(receiver.id);
   renderRadioMethods(lastSnap);
   try{
-    const single=links.length===1?links[0]:null;
-    if(!single){
-      const result=await postControlledJson('/api/receiver',{
-        receiver_id:receiver.id,enabled
-      });
-      if(!result)return;
-    }else if(!enabled){
-      if(receiver.enabled!==false){
-        const result=await postControlledJson('/api/receiver',{
-          receiver_id:receiver.id,enabled:false
-        });
-        if(!result)return;
-      }else if((single.configured_enabled??single.enabled)!==false){
-        const result=await postControlledJson('/api/sensing-link',{
-          link_id:single.id,enabled:false
-        });
-        if(!result)return;
-      }
-    }else{
-      if(receiver.enabled===false){
-        const result=await postControlledJson('/api/receiver',{
-          receiver_id:receiver.id,enabled:true
-        });
-        if(!result)return;
-      }
-      if((single.configured_enabled??single.enabled)===false){
-        const result=await postControlledJson('/api/sensing-link',{
-          link_id:single.id,enabled:true
-        });
-        if(!result)return;
-      }
-    }
+    await postControlledJson('/api/receiver',{
+      receiver_id:receiver.id,enabled
+    });
   }catch(error){
     receiverError=error.message;
   }finally{
     receiverPending.delete(receiver.id);
     if(lastSnap)renderRadioMethods(lastSnap);
+  }
+}
+async function saveAccessPointEnabled(accessPointId,enabled){
+  if(!lastSnap||accessPointPending.has(accessPointId))return;
+  accessPointError='';
+  accessPointPending.add(accessPointId);
+  if(lastSnap)renderBssidStatuses(lastSnap);
+  try{
+    await postControlledJson('/api/access-point',{
+      access_point_id:accessPointId,enabled
+    });
+  }catch(error){
+    accessPointError=error.message;
+  }finally{
+    accessPointPending.delete(accessPointId);
+    if(lastSnap){
+      renderBssidStatuses(lastSnap);
+      renderRadioMethods(lastSnap);
+    }
   }
 }
 async function changeCsiAlgorithm(receiverId,algorithm){
@@ -5385,18 +5387,14 @@ function renderSensorCard(receiver,links,d,authorizedCount){
         :'Capability unavailable';
   nameBlock.append(name,technology);
 
-  const single=links.length===1?links[0]:null;
-  const enabled=single
-    ?receiver.enabled!==false&&
-      (single.configured_enabled??single.enabled)!==false
-    :receiver.enabled!==false;
+  const enabled=receiver.enabled!==false;
   const toggleLabel=document.createElement('label');
   toggleLabel.className='sensor-primary-toggle';
   const toggle=document.createElement('input');
   toggle.type='checkbox';
   toggle.checked=enabled;
   toggle.disabled=!d.control_enabled||!d.topology_config_editable||
-    !links.length||receiverPending.has(receiver.id);
+    receiverPending.has(receiver.id);
   toggle.setAttribute('aria-label',
     `${enabled?'Disable':'Enable'} receiver ${receiver.name||receiver.id}`);
   toggle.addEventListener('change',()=>saveSensorAvailability(
@@ -5540,10 +5538,10 @@ function receiverDetailsStructureKey(receivers,links,d){
       link.id,link.receiver,link.measurement,link.configured_enabled,
       link.enabled,link.receiver_enabled
     ]),
-    aps:(d.access_points||[]).map(ap=>[
-      ap.id,ap.name,ap.location,ap.bssids,ap.bssid_metadata
-    ]),
     disabled:d.disabled_bssids_by_receiver||{},
+    aps:(d.access_points||[]).map(ap=>[
+      ap.id,ap.administrative_enabled,ap.administrative_error
+    ]),
     controls:!!d.control_enabled
   });
 }
@@ -5637,9 +5635,7 @@ function renderReceiverDetails(receiverList,receivers,links,d,authorizedCount){
           toggle.type='checkbox';
           toggle.checked=!disabled.has(item.bssid);
           const pendingKey=`${receiver.id}|${item.bssid}`;
-          toggle.disabled=!d.control_enabled||receiver.enabled===false||
-            emitterRoute.policy.enabled===false||
-            emitterRoute.policy.receiver_enabled===false||
+          toggle.disabled=!d.control_enabled||
             bssidTogglePending.has(pendingKey);
           toggle.setAttribute('aria-label',
             `${toggle.checked?'Disable':'Enable'} ${item.bssid} for ${receiver.name||receiver.id}`);
@@ -5803,9 +5799,8 @@ function renderRadioMethods(d){
   const allLinks=d.sensing_links||[];
   const showAll=$('#sensor-show-all-technologies')?.checked===true;
   const technologies=showAll?['rssi','csi']:monitoringTechnologies(d);
-  const links=allLinks.filter(link=>technologies.includes(link.measurement));
-  const receivers=(d.receivers||[]).filter(receiver=>
-    allLinks.some(link=>link.receiver===receiver.id));
+  const links=allLinks;
+  const receivers=d.receivers||[];
   const visibleReceivers=receivers;
   const bssids=configuredBssidInventory(d);
   const authorizedCount=configuredTransmitterCount(d);
@@ -5821,7 +5816,7 @@ function renderRadioMethods(d){
     ]),
     controls:!!d.control_enabled,
     pending:[...sensingLinkPending].sort(),
-    error:sensingLinkError||receiverError||''
+    error:sensingLinkError||receiverError||accessPointError||''
   });
   const rebuildMethodList=list.dataset.structureKey!==methodListKey;
   const measurementState=(d.sensing_measurements||[]).map(row=>[
@@ -5840,6 +5835,9 @@ function renderRadioMethods(d){
     ]),
     calibrationPaths:d.calibration_paths,
     disabledBssidsByReceiver:d.disabled_bssids_by_receiver,
+    accessPoints:(d.access_points||[]).map(ap=>[
+      ap.id,ap.administrative_enabled,ap.administrative_error
+    ]),
     health:d.sensor_health,
     diagnostics:d.technology_diagnostics,
     mode:[d.configured_sensing_mode,d.active_technology,d.mode_status,
@@ -5850,14 +5848,19 @@ function renderRadioMethods(d){
     receiverMeasurementPending:[...receiverMeasurementPending].sort(),
     csiAlgorithmPending:[...csiAlgorithmPending].sort(),
     bssidPending:[...bssidTogglePending].sort(),
+    accessPointPending:[...accessPointPending].sort(),
     pairRecalibrationPending:[...calibrationPairPending].sort(),
-    error:sensingLinkError+'|'+receiverError+'|'+bssidToggleError
+    error:sensingLinkError+'|'+receiverError+'|'+
+      accessPointError+'|'+bssidToggleError+'|'+
+      JSON.stringify(d.configuration_errors||{})
   });
   if(renderKey===sensingLinksRenderKey)return;
   sensingLinksRenderKey=renderKey;
   if(!preserveSensorCards)sensorCards.innerHTML='';
   $('#radio-method-error').textContent=
-    sensingLinkError||receiverError||bssidToggleError;
+    sensingLinkError||receiverError||accessPointError||bssidToggleError||
+    Object.values(d.configuration_errors||{})
+      .map(item=>item?.message).filter(Boolean).join(' · ');
   if(!d.topology_config_editable){
     if(!preserveSensorCards){
       sensorCards.innerHTML='<div class="activity-empty">Start RavenScope with --config PATH to view configured receivers.</div>';
@@ -5873,9 +5876,8 @@ function renderRadioMethods(d){
   }
   if(!receivers.length){
     if(!preserveSensorCards){
-      sensorCards.innerHTML=technologies.length
-        ?'<div class="activity-empty">No receivers are configured for the selected technology.</div>'
-        :'<div class="activity-empty">No active sensing technology; receiver status is hidden until one is selected.</div>';
+      sensorCards.innerHTML=
+        '<div class="activity-empty">No receivers are configured.</div>';
     }
   }else{
     if(preserveSensorCards){
@@ -5924,24 +5926,15 @@ function renderRadioMethods(d){
     ident.appendChild(detail);
     const controls=document.createElement('div');
     controls.className='radio-method-controls';
-    const receiverLinkCount=links.filter(item=>
-      item.receiver===link.receiver).length;
-    if(receiverLinkCount>1){
-      const toggle=document.createElement('input');
-      toggle.type='checkbox';
-      toggle.checked=(link.configured_enabled??link.enabled)!==false;
-      toggle.disabled=!d.control_enabled||sensingLinkPending.has(link.id);
-      toggle.setAttribute('aria-label',
-        `${(link.configured_enabled??link.enabled)===false?'Enable':'Disable'} ${link.measurement} sensing link for ${link.receiver_name||link.receiver}`);
-      toggle.addEventListener('change',()=>saveSensingLink(
-        link.id,toggle.checked));
-      controls.appendChild(toggle);
-    }else{
-      const state=document.createElement('span');
-      state.className=`route-status ${(link.configured_enabled??link.enabled)===false?'disabled':'live'}`;
-      state.textContent='Controlled by receiver availability switch';
-      controls.appendChild(state);
-    }
+    const toggle=document.createElement('input');
+    toggle.type='checkbox';
+    toggle.checked=(link.configured_enabled??link.enabled)!==false;
+    toggle.disabled=!d.control_enabled||sensingLinkPending.has(link.id);
+    toggle.setAttribute('aria-label',
+      `${(link.configured_enabled??link.enabled)===false?'Enable':'Disable'} ${link.measurement} sensing link for ${link.receiver_name||link.receiver}`);
+    toggle.addEventListener('change',()=>saveSensingLink(
+      link.id,toggle.checked));
+    controls.appendChild(toggle);
     row.append(ident,controls);
     list.appendChild(row);
   });
@@ -5968,7 +5961,9 @@ const bssidStatusText={
   unavailable:'Unavailable',
   'not-seen':'No sample observed',
   'no-sample':'No sample observed',
-  disabled:'Disabled'
+  disabled:'Preference disabled',
+  suspended:'Administratively suspended',
+  unconfigured:'Unconfigured'
 };
 const calibrationPairPending=new Set();
 const calibrationPairNotices=new Map();
@@ -6074,13 +6069,19 @@ function configuredBssidInventory(d){
             receiver_location:route.receiver_location,
             measurement:route.measurement,
             configured_enabled:route.configured_enabled,
+            enabled:route.effective_enabled??route.enabled,
+            receiver_enabled:route.receiver_enabled,
+            emitter_enabled:route.emitter_enabled,
+            bssid_enabled:route.bssid_enabled,
+            disabled_by:route.disabled_by||[],
+            suspended_by:route.suspended_by||[],
           },
           measurement,
           status:route.status==='no_sample'?'not-seen':route.status,
           canonicalStatus:route.status,
           age:route.sample_age!=null&&Number.isFinite(Number(route.sample_age))
             ?Number(route.sample_age):Infinity,
-          enabled:route.enabled===true,
+          enabled:(route.effective_enabled??route.enabled)===true,
           eligibleForDetection:route.eligible_for_detection===true,
           contributing:route.contributing===true,
           transport:{
@@ -6094,7 +6095,10 @@ function configuredBssidInventory(d){
     const activeRoutes=routes.filter(route=>route.enabled);
     const freshRouteCount=activeRoutes.filter(route=>
       route.canonicalStatus==='fresh').length;
-    const status=!activeRoutes.length?'disabled'
+    const status=!activeRoutes.length
+      ?routes.some(route=>route.status==='suspended')?'suspended'
+        :routes.some(route=>route.status==='disabled')?'disabled'
+          :routes.length?'no-sample':'unconfigured'
       :freshRouteCount===activeRoutes.length?'live'
         :freshRouteCount?'partial'
           :activeRoutes.some(route=>
@@ -6112,6 +6116,9 @@ function configuredBssidInventory(d){
 }
 function bssidAggregateLabel(item){
   if(item.status==='disabled')return 'Disabled';
+  if(item.status==='suspended')return 'Administratively suspended';
+  if(item.status==='unconfigured')return 'Unconfigured';
+  if(item.status==='no-sample')return 'No sample observed';
   if(item.freshRouteCount>0){
     return `Observed by ${item.freshRouteCount} of `+
       `${item.enabledRouteCount} enabled receiver routes`;
@@ -6491,6 +6498,12 @@ function routeDetail(route){
   const age=Number.isFinite(route.age)?` · ${route.age.toFixed(1)}s old`:'';
   const transport=route.transport?` · ${route.transport}`:'';
   const calibration=route.calibrationStatus.replaceAll('_',' ');
+  const gateReasons=[
+    ...(route.policy.disabled_by||[]),
+    ...(route.policy.suspended_by||[])
+  ].map(value=>String(value).replaceAll('_',' '));
+  const gateText=gateReasons.length
+    ?` · ${gateReasons.join(', ')} gate`:'';
   const participation=route.contributing
     ?' · fresh calibrated input · active update; final score inclusion unreported'
     :route.eligibleForDetection
@@ -6504,7 +6517,8 @@ function routeDetail(route){
     :'';
   const band=measurement?.band?` · ${measurement.band}`:'';
   return `${receiver} · ${route.policy.measurement.toUpperCase()} · `+
-    `${statusLabel}${transport}${age} · ${calibration}${value}${band}${participation}`;
+    `${statusLabel}${transport}${age} · ${calibration}${value}${band}`+
+    `${gateText}${participation}`;
 }
 function rssiLinkForBssid(d,item){
   const route=item.routes.find(candidate=>
@@ -6529,65 +6543,71 @@ function renderBssidStatuses(d){
     ...item,
     routes:item.routes.filter(route=>
       technologies.includes(route.policy.measurement))
-  })).filter(item=>item.routes.length);
+  }));
   const panel=$('#links');
-  if(!inventory.length){
-    panel.innerHTML='';
-    const summary=document.createElement('div');summary.className='bssid-summary';
-    summary.textContent=technologies.includes('csi')&&
-      !technologies.includes('rssi')
+  const routedInventory=inventory.filter(item=>item.routes.length);
+  const summary=routedInventory.length
+    ?`${routedInventory.length} configured BSSID routes · `+
+      `${routedInventory.filter(item=>item.status==='live').length} fully observed · `+
+      `${routedInventory.filter(item=>item.status==='partial').length} partial · `+
+      `${routedInventory.filter(item=>item.status==='suspended').length} suspended · `+
+      `${routedInventory.filter(item=>item.status==='disabled').length} preference disabled`
+    :technologies.includes('csi')&&!technologies.includes('rssi')
       ?receiverCsiConfigured
         ?'No AP-specific CSI emitter attribution; receiver-level CSI is listed separately.'
         :'No CSI receiver path is configured.'
       :technologies.length
-        ?'No AP-specific paths for the selected sensing technology.'
-        :'No active sensing technology; AP signal paths are hidden.';
-    panel.appendChild(summary);
-    (technologies.includes('rssi')?d.links||[]:[]).forEach(link=>{
-      const row=document.createElement('div');
-      row.className='link'+(link.reliable?'':' dead');
-      const name=document.createElement('div');name.className='nm';
-      name.textContent=linkName(link);
-      const spark=document.createElement('div');spark.className='spark';
-      const fill=document.createElement('i');
-      fill.style.width=`${Math.min(100,(link.energy||0)*100)}%`;
-      spark.appendChild(fill);
-      const value=document.createElement('div');value.className='rssi';
-      value.textContent=`${link.rssi} ${d.unit||'dBm'}`;
-      row.append(name,spark,value);panel.appendChild(row);
-    });
-    renderReceiverLevelCsiMeasurements(panel,d);
-    $('#scope-bssid-summary').textContent=summary.textContent;
-    $('#scope-bssid-status').innerHTML='';
-    return;
-  }
-  const counts={live:0,partial:0,'no-current':0,disabled:0};
-  inventory.forEach(item=>{
-    if(Object.hasOwn(counts,item.status))counts[item.status]++;
-  });
-  counts['no-current']=inventory.filter(item=>
-    item.enabled&&item.freshRouteCount===0).length;
-  const summary=`${inventory.length} configured · ${counts.live} fully observed · `+
-    `${counts.partial} partial · ${counts['no-current']} with no current observations · `+
-    `${counts.disabled} disabled`;
+        ?'No AP-specific sensing routes are configured.'
+        :'No active sensing technology; AP route observations are unavailable.';
   panel.innerHTML='';
   const summaryEl=document.createElement('div');summaryEl.className='bssid-summary';
   summaryEl.textContent=summary;panel.appendChild(summaryEl);
-  const groups=new Map();
-  inventory.forEach(item=>{
-    const key=item.ap.id||item.ap.name;
-    if(!groups.has(key))groups.set(key,{ap:item.ap,items:[]});
-    groups.get(key).items.push(item);
-  });
-  groups.forEach(({ap,items})=>{
+  const accessPoints=d.access_points||[];
+  accessPoints.forEach(ap=>{
+    const items=inventory.filter(item=>item.ap.id===ap.id);
     const group=document.createElement('section');group.className='ap-group';
     const heading=document.createElement('div');heading.className='ap-group-head';
-    heading.textContent=ap.name;group.appendChild(heading);
+    const name=document.createElement('strong');
+    name.textContent=ap.name||ap.id;
+    const adminLabel=document.createElement('label');
+    adminLabel.className='access-point-admin-toggle';
+    const toggle=document.createElement('input');
+    toggle.type='checkbox';
+    toggle.checked=ap.administrative_enabled!==false;
+    toggle.disabled=!d.control_enabled||accessPointPending.has(ap.id);
+    toggle.setAttribute('aria-label',
+      `${toggle.checked?'Disable':'Enable'} emitter ${ap.name||ap.id}`);
+    toggle.addEventListener('change',()=>saveAccessPointEnabled(
+      ap.id,toggle.checked));
+    const adminText=document.createElement('span');
+    adminText.textContent=accessPointPending.has(ap.id)
+      ?'Updating…'
+      :ap.administrative_error
+        ?'Configuration error · monitoring suspended'
+        :toggle.checked?'Administrative enabled':'Administratively disabled';
+    adminLabel.append(toggle,adminText);
+    heading.append(name,adminLabel);group.appendChild(heading);
     if(ap.location){
       const location=document.createElement('div');location.className='ap-location';
       location.textContent=`AP installation location: ${ap.location}`;
       group.appendChild(location);
     }
+    const routes=items.flatMap(item=>item.routes);
+    const configuredCount=routes.length;
+    const permittedCount=routes.filter(route=>route.enabled).length;
+    const freshCount=routes.filter(route=>
+      route.canonicalStatus==='fresh').length;
+    const receiverCount=new Set(routes.map(route=>
+      route.policy.receiver)).size;
+    const coverage=document.createElement('small');
+    coverage.className='access-point-route-summary';
+    coverage.textContent=configuredCount
+      ?`${configuredCount} configured route${configuredCount===1?'':'s'} · `+
+        `${permittedCount} permitted · ${receiverCount} receiver${receiverCount===1?'':'s'} · `+
+        `${freshCount} fresh`
+      :`${toggle.checked?'Not currently monitored':'Monitoring suspended'} · `+
+        'no configured receiver routes';
+    group.appendChild(coverage);
     items.forEach(item=>{
       const row=document.createElement('div');row.className='bssid-row';
       const ident=document.createElement('div');ident.className='bssid-ident';
@@ -6622,11 +6642,26 @@ function renderBssidStatuses(d){
     });
     panel.appendChild(group);
   });
+  if(!accessPoints.length&&technologies.includes('rssi')){
+    (d.links||[]).forEach(link=>{
+      const row=document.createElement('div');
+      row.className='link'+(link.reliable?'':' dead');
+      const name=document.createElement('div');name.className='nm';
+      name.textContent=linkName(link);
+      const spark=document.createElement('div');spark.className='spark';
+      const fill=document.createElement('i');
+      fill.style.width=`${Math.min(100,(link.energy||0)*100)}%`;
+      spark.appendChild(fill);
+      const value=document.createElement('div');value.className='rssi';
+      value.textContent=`${link.rssi} ${d.unit||'dBm'}`;
+      row.append(name,spark,value);panel.appendChild(row);
+    });
+  }
   renderReceiverLevelCsiMeasurements(panel,d);
   const scopeSummary=$('#scope-bssid-summary');
   const scopeList=$('#scope-bssid-status');scopeList.innerHTML='';
   scopeSummary.textContent=summary;
-  inventory.forEach(item=>{
+  routedInventory.forEach(item=>{
     const chip=document.createElement('div');
     chip.className=`scope-bssid-chip ${item.status}`;
     chip.title=`${item.label} · ${item.bssid} · ${bssidAggregateLabel(item)}`;
@@ -6641,8 +6676,9 @@ function renderBssidStatuses(d){
   });
 }
 function receiverMeasurementRouteStatus(route,measurement,receiverEnabled){
-  const disabled=receiverEnabled===false||route?.enabled===false;
-  const statusKey=disabled?'disabled':
+  const statusKey=route?.status==='suspended'?'suspended':
+    route?.status==='disabled'?'disabled':
+      receiverEnabled===false?'suspended':
     route?.status==='no_sample'?'not-seen':
       route?.status||'unavailable';
   const status=bssidStatusText[statusKey]||
@@ -6655,11 +6691,14 @@ function receiverMeasurementRouteStatus(route,measurement,receiverEnabled){
       ?`not eligible (${String(route.not_contributing_reason).replaceAll('_',' ')})`
       :route?'not eligible':'eligibility not reported';
   const communication=route?.communication_status||'unknown';
+  const gateReason=route?.emitter_gate_reason
+    ?` · ${String(route.emitter_gate_reason).replaceAll('_',' ')}`
+    :'';
   return {
     className:`route-status ${statusKey}`,
     text:`${measurement.toUpperCase()}: ${status} · `+
       `communication ${communication} · calibration ${calibration} · `+
-      eligibility,
+      `${eligibility}${gateReason}`,
   };
 }
 function renderReceiverLevelCsiMeasurements(panel,d){
@@ -6725,14 +6764,19 @@ function renderReceiverLevelCsiMeasurements(panel,d){
     const csiRoutes=selectedRoutes.filter(route=>
       route.measurement==='csi');
     const csiRoute=csiRoutes.find(route=>route.bssid==null)||csiRoutes[0];
-    const sourceText=source.resolution==='known'
+    const sourceText=link.emitter_gate_suspended
+      ?`CSI processing suspended by AP administration for the verified effective source`+
+        `${link.emitter_gate_access_point_id
+          ?` (${link.emitter_gate_access_point_id})`:''}; source context only, not per-frame identity`
+      :source.resolution==='known'
       ?`Effective monitored AP: ${source.ap_name||'known AP'} · ${source.mac} · `+
         `AP location ${source.ap_location||'unknown'}; not per-frame identity`
       :source.resolution==='unknown'
-        ?`Effective source unresolved in AP inventory: ${source.mac}`
+        ?`Effective source unresolved in AP inventory: ${source.mac}; `+
+          'AP-specific suppression is not guaranteed'
         :source.resolution==='unfiltered'
-          ?'Effective source filter disabled / unfiltered'
-        :source.resolution==='not_reported'
+          ?'Effective source filter disabled / unfiltered; AP-specific suppression is not guaranteed'
+      :source.resolution==='not_reported'
           ?'Effective source filter not reported by firmware'
           :source.resolution==='stale'
             ?`Effective source metadata stale${source.mac?` · last known ${source.mac}`:''}`

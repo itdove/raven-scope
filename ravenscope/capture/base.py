@@ -29,10 +29,14 @@ def normalize_ap_allowlist(
     """Normalize AP definitions into an authorized BSSID-to-name map.
 
     Values are access-point inventory records with ``bssids`` and optional
-    installation ``location`` metadata.
+    installation ``location`` metadata. ``None`` means that no explicit
+    inventory was supplied; an empty mapping is an explicit deny-all
+    inventory.
     """
-    if not access_points:
+    if access_points is None:
         return None
+    if not isinstance(access_points, Mapping):
+        raise ValueError("physical AP inventory must be a mapping")
     by_bssid = {}
     names = set()
     for raw_name, raw_bssids in access_points.items():
@@ -61,7 +65,7 @@ def normalize_ap_allowlist(
                 raise ValueError(
                     f"BSSID {bssid} is assigned to more than one physical AP")
             by_bssid[bssid] = name
-    return by_bssid or None
+    return by_bssid
 
 
 def normalize_ap_locations(

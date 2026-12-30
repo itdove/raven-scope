@@ -114,6 +114,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/api/fingerprint/session", "/api/fingerprint/reset",
                 "/api/alarm-settings",
                 "/api/bssid", "/api/receiver", "/api/receiver-mode",
+                "/api/access-point",
                 "/api/receiver-measurements",
                 "/api/receiver-identity",
                 "/api/csi-algorithm", "/api/sensing-mode",
@@ -122,6 +123,7 @@ class _Handler(BaseHTTPRequestHandler):
         if (path in (
                 "/api/control", "/api/alarm-settings", "/api/bssid",
                 "/api/receiver", "/api/receiver-mode", "/api/sensing-mode",
+                "/api/access-point",
                 "/api/receiver-measurements",
                 "/api/receiver-identity",
                 "/api/csi-algorithm",
@@ -201,6 +203,23 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 snapshot = self.engine.set_receiver_enabled(
                     payload["receiver_id"], payload["enabled"])
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/access-point":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("access_point_id"), str) or
+                    type(payload.get("enabled")) is not bool or
+                    set(payload) != {"access_point_id", "enabled"}):
+                return self._send(
+                    400, b'{"error":"body needs access_point_id and boolean enabled"}')
+            try:
+                snapshot = self.engine.set_access_point_enabled(
+                    payload["access_point_id"], payload["enabled"])
             except PermissionError as exc:
                 return self._send(403, json.dumps({"error": str(exc)}).encode())
             except ValueError as exc:
