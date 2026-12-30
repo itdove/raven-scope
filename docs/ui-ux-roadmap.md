@@ -28,8 +28,8 @@ requirements.
 | 2b.2a | Dynamic receiver identity and routing | Complete — incorporated into Phase 2B |
 | 2b.2b | Receiver capability and policy controls | Deferred — separate work, not required for Phase 2B completion |
 | 2b.2c | Fusion, fallback, and confirmation | Deferred — separate work, not required for Phase 2B completion |
-| 3 | Radar and independent receiver/emitter status | Phases 3.1–3.4 roadmap confirmed; not started |
-| 3.1 | Unified receiver, emitter and radio-link status | Roadmap only; not started |
+| 3 | Radar and independent receiver/emitter status | Phase 3.1 complete and accepted; Phase 3.2 design only; Phases 3.3–3.4 not started |
+| 3.1 | Unified receiver, emitter and radio-link status | Complete — accepted after user manual validation and deployment evidence |
 | 3.2 | Receiver and emitter page reorganization | Roadmap only; not started |
 | 3.3 | Multi-receiver radar | Roadmap only; not started |
 | 3.4 | Integrated multi-receiver validation | Roadmap only; not started |
@@ -1476,26 +1476,208 @@ measurements are fabricated.
 
 ## Phase 3: Radar and independent receiver/emitter status
 
-**Status:** The user confirmed the expanded Phase 3.1–3.4 roadmap; Phase 3 is
-not started. These additions do not authorize implementation. Restore the
-master specification and obtain a separate implementation request before
-beginning.
+**Status:** The user confirmed the expanded Phase 3.1–3.4 roadmap and has
+officially accepted Phase 3.1 based on manual validation and deployment
+evidence. The corrective frontend follow-up is integrated and was verified
+without a backend restart. Phase 3.2 is design only and awaits approval.
+Phases 3.3–3.4 remain unstarted. See
+[`phase-3.1-unified-status-investigation.md`](phase-3.1-unified-status-investigation.md).
+Restore the master specification before beginning later phases.
 
 **Proposed dependencies:** Phase 1 (Overview and Settings locations).
 
 ### Phase 3.1 — Unified receiver, emitter and radio-link status
 
-**Status:** Roadmap only; not started.
+**Status:** The deployed Phase 3.1 implementation was verified against the live
+backend, served HTML, and read-only API. Its **Not reachable** label was absent,
+but its “ESP32 monitored radio links” row still collapsed RSSI and CSI into one
+status. The corrective frontend-only implementation was deployed without
+restarting the live process or changing settings, calibration, history, or
+topology. The updated row displays separate
+canonical RSSI/CSI route facts and separate metadata freshness. User manual
+acceptance is complete.
 
-Investigate and resolve contradictory runtime labels, including:
+The read-only investigation verified current live API state after receiver
+availability was restored, traced the status sources and frontend derivations,
+identified the BSSID aggregate/provenance and “Not reachable” label problems,
+and proposed a unified model, labels, changes, regression tests, and sequence.
+The accepted implementation adds canonical backend receiver/technology/emitter
+route facts, distinguishes communication, freshness, calibration, eligibility,
+and active-update input readiness, and renders named partial-coverage details
+without browser-cache reachability claims. It labels the presence of a fresh
+calibrated input on an advancing active-technology update without implying that
+the input won final score aggregation, which is not exposed per route. It
+preserves receiver identity/source context and the existing graph filters. The
+investigation and timestamped snapshot are documented in
+[`phase-3.1-unified-status-investigation.md`](phase-3.1-unified-status-investigation.md).
 
-- ESP32 monitored radio link reported **Not reachable** while fresh metadata
-  and frame RSSI are available.
-- Emitter cards simultaneously reporting **RSSI Live** and **RSSI Not seen**.
-- Possible inconsistencies among receiver connectivity, measurement freshness,
-  calibration readiness, and detection contribution.
+### Controlled deployment and live validation (2026-12-29)
 
-Establish consistent status semantics across Linux and ESP32 receivers.
+- [x] Create protected preflight evidence, verified database backups and Git
+  bundle; confirm the topology digest and calibration inventory before stopping
+  the existing process.
+- [x] Gracefully stop the prior process and start the committed implementation
+  with the existing launch arguments (current service process). The live process
+  is healthy; the served dashboard HTML matches the committed
+  `ravenscope/web/index.html`.
+- [x] Verify the live API without changing settings: global CSI is ready; ESP32 receiver
+  has fresh, ready, stored/loaded/calibrated receiver-level CSI. Fresh RSSI
+  remains visible on both receivers but is excluded from detection by global
+  CSI. Canonical route facts include receiver and measurement identity.
+- [x] Cross-check configured BSSID aggregates against their RSSI routes. At the
+  final capture, some aggregates had partial fresh coverage and another had no
+  current observation. These RSSI observations are not CSI
+  detection contributions. With global CSI selected, Overview explicitly says
+  there is no AP-specific CSI emitter attribution and lists CSI at receiver
+  level.
+- [x] Confirm the dashboard route wording describes fresh calibrated input on
+  an active update and explicitly leaves final-score inclusion unreported; no
+  per-route final-score contribution is claimed. The former cache-derived
+  “Not reachable” label is absent.
+- [x] Compare the read-only post-restart calibration export with the protected
+  post-stop inventory: all 15 calibration identities match. A ESP32 receiver
+  RavenScope CSI restore-accepted event matches the saved radio context and
+  pre-restart noise floor, and the live API reports that path stored, loaded,
+  and calibrated. Generic calibration start/end events are mode-level and do
+  not identify a receiver/technology, so this evidence does not support a
+  “no calibration reset” claim.
+- [x] Confirm topology stayed unchanged and retained history-table counts did
+  not decrease across restart. Desktop, Signals, and mobile screenshots were
+  reviewed and retained locally; the read-only live/API summary is also
+  retained outside this repository.
+- [x] Confirm authorized controlled deployment and read-only live validation
+  completed; no push or live-setting change was made.
+
+### Automated validation
+
+- [x] Add canonical per-receiver/technology/emitter route facts to snapshots.
+- [x] Correct stale-vs-cached precedence and require fresh calibrated input in
+  an advancing active-technology update before marking input readiness; do not
+  imply per-route final-score inclusion.
+- [x] Keep receiver administration, communication evidence, metadata freshness,
+  measurement freshness, calibration, eligibility, and actual participation
+  independently represented.
+- [x] Replace cache-derived **Not reachable** and unlabeled live aggregation
+  with named route details and explicit enabled-route coverage.
+- [x] Add backend and frontend regressions for stale calibrated inputs,
+  non-advancing updates, ADR-018 receiver-level attribution, no-sample paths,
+  mixed per-receiver coverage, and cautious detection-participation wording.
+- [x] Preserve Phase 2 visualization filters and run the complete Python and
+  JavaScript suites plus `git diff --check`.
+
+**Results:** `python -m pytest -q` — 265 passed, 52 subtests;
+`node --test tests/*.js` — 72 passed; `git diff --check` — clean.
+
+### Corrective deployment investigation and implementation
+
+- [x] Verify backend version and deployed source before changing application
+  code. The service was healthy, backend/frontend source matched the accepted
+  version, and the live API reported 19 canonical sensing routes.
+- [x] Verify served HTML against the deployed source; it matched the dashboard
+  exactly. The response is `Cache-Control:
+  no-store`; the browser state itself cannot be inspected remotely, so an
+  already-open old page remains a possible stale view.
+- [x] Inspect live data without changing settings. At the check, global Hybrid
+  was ready; ESP32 receiver metadata was fresh and its RSSI and CSI routes were fresh,
+  calibrated, eligible, and reporting input on active updates. Linux Wi-Fi receiver RSSI
+  was also fresh and ready. Metadata freshness and measurement freshness are
+  separate API facts.
+- [x] Trace the old **Not reachable** path in the pre-Phase-3.1 dashboard: its
+  fallback used `sensor_health[technology].receiver_health[].connected` when a
+  matching fresh measurement was not found. That measurement-health fallback
+  was presented as reachability, despite not probing a management IP. The
+  deployed Phase 3.1 HTML no longer contains that label and uses canonical
+  `sensing_routes` for the affected route view. The user's exact old label
+  therefore points to a stale/already-open browser page unless another browser
+  context can reproduce it after a hard refresh.
+- [x] Audit the latest route panel and fix its remaining aggregate ambiguity:
+  “ESP32 monitored radio links” previously showed one status for the union of
+  RSSI and CSI routes. The local correction now shows separate RSSI and CSI
+  status rows sourced from canonical routes, with route communication,
+  calibration readiness, and detection eligibility; receiver enablement and
+  metadata freshness remain separate. Emitter RSSI rows retain receiver names;
+  CSI remains explicitly receiver-level.
+- [x] Add frontend regression tests for fresh metadata/measurements, fresh
+  metadata with stale RSSI, fresh measurements with stale metadata, independent
+  RSSI/CSI freshness, calibration readiness, global-mode exclusion, multiple
+  receivers on one emitter, and receiver/technology labels.
+- [x] Run complete suites: `python -m pytest -q` — 265 passed, 52 subtests;
+  `node --test tests/*.js` — 72 passed; `git diff --check` — clean.
+
+### Corrective frontend deployment and runtime verification (2026-12-29)
+
+- [x] Integrate the correction into the accepted Phase 3.1 snapshot and
+  preserve the pre-existing deployment record. No external publication occurred
+  during the live validation.
+- [x] Determine restart need from the actual server path:
+  `RavenScopeHandler._serve_file` opens and reads `ravenscope/web/index.html`
+  for each `/` request. This commit changes no backend code or API schema, so
+  the frontend update required no backend restart. service process and its start
+  time remained unchanged.
+- [x] Verify actual served frontend after integration. A fresh GET returned
+  HTTP 200 with `Cache-Control: no-store` and matched the active source. The
+  served source contains the
+  per-technology status renderer and contains no **Not reachable** label. The
+  ESP32 receiver status lines render canonical `sensing_routes` fields; other
+  `receiver_health[].connected` uses remain for their separate diagnostics and
+  no longer generate a reachability label.
+- [x] Verify backend compatibility and actual live state. `/api/health` returned
+  healthy. The API remained Hybrid/ready with its configured AP and sensing
+  routes and calibration paths. At the post-deployment capture, ESP32 receiver
+  metadata was fresh; its effective-source RSSI route was fresh, communicating,
+  calibrated/ready, eligible, and contributing. Receiver-level CSI was also
+  fresh, communicating, calibrated/
+  ready, eligible, and contributing. The UI showed these facts separately. These
+  values describe the capture time and are not an assumption that routes remain
+  fresh later.
+- [x] Verify preservation without a restart or setting changes. Receiver
+  enablement/modes, topology, and calibration-path inventory remained unchanged.
+  ESP32 receiver's active RavenScope CSI record remains stored, loaded, and
+  calibrated. Read-only database counts did not decrease while normal live
+  ingestion continued.
+  No restart occurred, so restart backups and calibration restoration were not
+  applicable.
+- [x] Capture and review post-deployment headless Firefox screenshots; retain
+  them locally outside this repository.
+
+**Live-file safety and brief exposure incident:** The running process served
+the frontend from the active checkout, separate from the isolated investigation
+worktree. Editing the investigation worktree could not change the served file
+unless a change was explicitly integrated or copied into the active checkout.
+
+During the earlier investigation, while a draft briefly occupied the active
+checkout's `index.html`, one verification GET returned that draft. It was
+restored, and subsequent GETs matched the accepted dashboard. The server does
+not retain request-access logs, so it is unknown whether any other browser or
+client fetched the transient HTML. An already-open browser tab could still
+retain its previously rendered DOM until refreshed.
+
+### Final manual acceptance — user accepted
+
+**Acceptance:** The user officially accepted Phase 3.1 based on manual
+validation of the deployed corrective UI and the recorded deployment evidence.
+This closure records that user decision; it does not claim that the UI was
+re-tested during this documentation-only update.
+
+The accepted checks and their observed deployment-capture results are retained
+below for traceability. No settings or technology controls were changed.
+
+| Where | Action | Expected result | Failure condition |
+|---|---|---|---|
+| **Settings → Receivers & Emitters → Emitter & receiver measurements → ESP32 monitored radio links** | Hard-refresh, scroll to **ESP32 monitored radio links**, and inspect **ESP32 CSI receiver · ESP32 receiver**. | Two lines appear: **RSSI** and **CSI**, each with its own status, communication, calibration, and eligibility. **Metadata freshness** is separate. At the deployment capture both routes read **FRESH · COMMUNICATION COMMUNICATING · CALIBRATION READY · ELIGIBLE**, and metadata freshness read **fresh**; on a later check each line must match its current route/API state rather than assuming freshness. | A combined badge masks one technology, metadata freshness substitutes for route freshness, the two technology values are coupled, or a route status is labeled **NOT REACHABLE**. |
+| **Settings → Receivers & Emitters → Advanced Receiver & Emitter Configuration → RSSI emitter routes**, then **Emitter & receiver measurements** | Inspect **AP D · RSSI** routes for BSSIDs `02:00:00:00:01:04` and `02:00:00:00:01:05`; then inspect the ESP32 receiver CSI row in **Emitter & receiver measurements**. | Each RSSI row identifies **Linux Wi-Fi receiver** or **ESP32 CSI receiver** separately. At capture, ESP32 receiver was **FRESH** for `02:00:00:00:01:04` and **NO SAMPLE OBSERVED** for `02:00:00:00:01:05`. CSI is **ESP32 CSI receiver · CSI · receiver-level** (captured **FRESH**, calibration ready, communication communicating), not AP-attributed. | Receiver names/statuses are aggregated or missing, a route label disagrees with current runtime data, or CSI is attributed to an AP. |
+
+Manual checks of stale/fresh combinations are intentionally not requested:
+those states are covered by automated fixtures, and changing live settings or
+inducing device outages is outside this deployment-free check.
+
+### Review, deployment approval, and acceptance
+
+- [x] User authorized deployment; frontend-only update completed with no restart.
+- [x] User confirmed Phase 3.1 official acceptance after manual validation and
+  review of deployment evidence.
+- [x] Automated, runtime, served-frontend, and screenshot evidence is recorded
+  above. The user acceptance decision remains the acceptance authority.
 
 ### Phase 3.2 — Receiver and emitter page reorganization
 

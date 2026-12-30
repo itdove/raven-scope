@@ -509,6 +509,7 @@ test('ESP32 RSSI lookup accepts receiver-level rows during source transitions', 
 test('per-technology telemetry uses separate persisted, readiness, and contribution fields', () => {
   const context = makeMeasurementContext();
   const receiver = espReceiver();
+  receiver.measurements.rssi.communication_status='communicating';
   const rssi = {
     receiver_id: 'test-esp32',
     signal_type: 'rssi',
@@ -534,6 +535,7 @@ test('per-technology telemetry uses separate persisted, readiness, and contribut
   assert.equal(rssiStatus.configured, true);
   assert.equal(rssiStatus.routeAvailable, true);
   assert.equal(rssiStatus.runtimeAvailable, true);
+  assert.equal(rssiStatus.communication, 'Communicating');
   assert.equal(rssiStatus.freshness, 'Fresh · 0.2s old');
   assert.equal(rssiStatus.eligible, false);
   assert.equal(rssiStatus.contributing, false);

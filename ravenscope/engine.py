@@ -111,6 +111,7 @@ class Snapshot:
     access_points: List[dict] = field(default_factory=list)
     receivers: List[dict] = field(default_factory=list)
     sensing_links: List[dict] = field(default_factory=list)
+    sensing_routes: List[dict] = field(default_factory=list)
     sensing_measurements: List[dict] = field(default_factory=list)
     calibration_paths: List[dict] = field(default_factory=list)
     calibration_errors: List[dict] = field(default_factory=list)
@@ -405,6 +406,7 @@ class SensingEngine:
         self._rssi_retained_calibration: Dict[str, tuple] = {}
         self._rssi_last_valid_at: Optional[float] = None
         self._calibration_active = False
+        self._last_detection_update_advanced = False
         self._restore_persisted_calibrations()
         self.snapshot = Snapshot(backend=backend.name,
                                  sample_interval_seconds=self.interval,
@@ -1273,6 +1275,203 @@ class SensingEngine:
             rows.append(row)
         return rows
 
+    def _configured_sensing_routes(
+            self, *, receiver_rows=None, measurement_rows=None,
+            sensing_links=None) -> List[dict]:
+        """Expose canonical status for each configured receiver/measurement path."""
+        receiver_rows = (
+            self._receiver_statuses_for_snapshot()
+            if receiver_rows is None else receiver_rows)
+        measurement_rows = (
+            self._sensing_measurement_view()
+            if measurement_rows is None else measurement_rows)
+        sensing_links = (
+            self._configured_sensing_links()
+            if sensing_links is None else sensing_links)
+        receiver_by_id = {row["id"]: row for row in receiver_rows}
+        access_points_by_bssid = {
+            str(bssid).upper(): ap
+            for ap in self.topology_config.get("access_points", ())
+            for bssid in ap.get("bssids", ())
+        }
+        routes = []
+
+        def sample_for(
+                receiver_id, measurement, bssid, effective_source_bssid=None):
+            matches = []
+            for row in measurement_rows:
+                if (row.get("receiver_id") != receiver_id or
+                        row.get("signal_type") != measurement):
+                    continue
+                if measurement == "csi":
+                    matches.append(row)
+                elif bssid is not None:
+                    if str(row.get("bssid") or "").upper() == bssid:
+                        matches.append(row)
+                elif (
+                        row.get("bssid") is None or
+                        (
+                            effective_source_bssid and
+                            str(row.get("bssid") or "").upper() ==
+                            str(effective_source_bssid).upper()
+                        )):
+                    matches.append(row)
+            return max(
+                matches,
+                key=lambda row: float(row.get("ts") or 0),
+                default=None)
+
+        for link in sensing_links:
+            receiver_id = link["receiver"]
+            receiver = receiver_by_id.get(receiver_id, {})
+            technology = link["measurement"]
+            technology_status = (
+                receiver.get("measurements", {}).get(technology, {}))
+            access_point_routes = (
+                [
+                    (str(bssid).upper(), access_points_by_bssid.get(
+                        str(bssid).upper()))
+                    for ap in self.topology_config.get("access_points", ())
+                    for bssid in ap.get("bssids", ())
+                ]
+                if technology == "rssi" else [(None, None)]
+            )
+            if technology == "rssi" and not access_point_routes:
+                access_point_routes = [(None, None)]
+            effective_source_bssid = link.get("monitored_source_bssid")
+            if (
+                    technology == "rssi" and
+                    receiver.get("type") == "esp32_csi" and
+                    (
+                        not effective_source_bssid or
+                        str(effective_source_bssid).upper()
+                        not in access_points_by_bssid
+                    )):
+                access_point_routes.append((None, None))
+            for bssid, access_point in access_point_routes:
+                sample = sample_for(
+                    receiver_id, technology, bssid, effective_source_bssid)
+                receiver_enabled = receiver.get("enabled") is not False
+                measurement_enabled = (
+                    technology_status.get("configured_enabled") is True)
+                route_configured = link.get("configured_enabled") is True
+                bssid_enabled = (
+                    bssid is None or
+                    not self._is_bssid_disabled(receiver_id, bssid))
+                enabled = bool(
+                    receiver_enabled and measurement_enabled and
+                    route_configured and
+                    link.get("measurement_processing_enabled") is True and
+                    bssid_enabled)
+                freshness = (
+                    sample.get("freshness")
+                    if sample is not None else "no_sample")
+                if not enabled:
+                    status = "disabled"
+                elif sample is None:
+                    status = "no_sample"
+                elif sample.get("connected") is False:
+                    status = "unavailable"
+                elif freshness == "stale":
+                    status = "stale"
+                elif freshness == "cached":
+                    status = "cached"
+                elif sample.get("fresh") is True or freshness == "fresh":
+                    status = "fresh"
+                else:
+                    status = "unavailable"
+                calibrated = bool(
+                    sample and sample.get("calibrated") is True)
+                tech_eligible = (
+                    technology_status.get("eligible_for_detection") is True)
+                eligible = bool(enabled and tech_eligible)
+                feeding_detection = bool(
+                    eligible and status == "fresh" and calibrated and
+                    technology_status.get("contributing") is True)
+                if calibrated:
+                    calibration_status = "ready"
+                elif sample is None:
+                    calibration_status = "not_observed"
+                elif technology_status.get("calibration_status") == "calibrating":
+                    calibration_status = "calibrating"
+                else:
+                    calibration_status = "not_ready"
+                effective_source_matches = bool(
+                    bssid is not None and effective_source_bssid and
+                    str(effective_source_bssid).upper() == bssid and
+                    link.get("metadata_freshness") == "fresh" and
+                    not link.get("source_transition_pending"))
+                source_scope = (
+                    "receiver" if technology == "csi" or bssid is None else
+                    "effective_monitored_source"
+                    if (receiver.get("type") == "esp32_csi" and
+                        effective_source_matches) else
+                    "receiver" if receiver.get("type") == "esp32_csi" else
+                    "bssid")
+                attribution_level = (
+                    "receiver" if source_scope == "receiver" else
+                    "effective_monitored_source"
+                    if source_scope == "effective_monitored_source"
+                    else "transmitter")
+                routes.append({
+                    "link_id": link["id"],
+                    "receiver_id": receiver_id,
+                    "receiver_name": receiver.get(
+                        "name", link.get("receiver_name", receiver_id)),
+                    "receiver_location": receiver.get(
+                        "location", link.get("receiver_location", "")),
+                    "receiver_type": receiver.get(
+                        "type", link.get("receiver_type")),
+                    "measurement": technology,
+                    "bssid": bssid,
+                    "access_point_id": access_point.get("id")
+                    if access_point else None,
+                    "access_point_name": access_point.get("name")
+                    if access_point else None,
+                    "access_point_location": access_point.get("location")
+                    if access_point else None,
+                    "configured_enabled": route_configured,
+                    "receiver_enabled": receiver_enabled,
+                    "measurement_enabled": measurement_enabled,
+                    "enabled": enabled,
+                    "status": status,
+                    "freshness": (
+                        freshness if sample is not None else "unavailable"),
+                    "fresh": status == "fresh",
+                    "sample_age": (
+                        sample.get("sample_age") if sample else None),
+                    "sample_ts": sample.get("ts") if sample else None,
+                    "value": sample.get("value") if sample else None,
+                    "unit": sample.get("unit") if sample else None,
+                    "band": sample.get("band") if sample else None,
+                    "frequency_mhz": (
+                        sample.get("frequency_mhz") if sample else None),
+                    "calibrated": calibrated,
+                    "calibration_status": calibration_status,
+                    "eligible_for_detection": eligible,
+                    "contributing": feeding_detection,
+                    "not_contributing_reason": (
+                        technology_status.get("not_contributing_reason")
+                        if not feeding_detection else None),
+                    "communication_status": technology_status.get(
+                        "communication_status", "unknown"),
+                    "transport": technology_status.get(
+                        "communication_transport", "unknown"),
+                    "source_scope": source_scope,
+                    "attribution_level": attribution_level,
+                    "effective_source_bssid": effective_source_bssid,
+                    "source_context_id": (
+                        sample.get("source_context_id") if sample else
+                        link.get("source_context_id")),
+                    "radio_link_context_id": link.get(
+                        "radio_link_context_id"),
+                    "metadata_status": link.get("metadata_status"),
+                    "metadata_freshness": link.get("metadata_freshness"),
+                    "source_transition_pending": bool(
+                        link.get("source_transition_pending")),
+                })
+        return routes
+
     def _configured_calibration_paths(self) -> List[dict]:
         """Expose calibration identity/state for real configured paths only."""
         configured_routes = {
@@ -1697,7 +1896,8 @@ class SensingEngine:
 
     def _receiver_measurement_statuses(
             self, *, configured_mode=None, active_sensors=None,
-            technology_ready=None, measurement_rows=None) -> List[dict]:
+            technology_ready=None, measurement_rows=None,
+            detection_update_advanced=True) -> List[dict]:
         """Expose configuration, runtime, eligibility, and contribution apart."""
         configured_mode = configured_mode or self._configured_mode_for_display()
         active_sensors = set(active_sensors or ())
@@ -1733,9 +1933,29 @@ class SensingEngine:
                 connected_rows = [
                     row for row in rows if row.get("connected")]
                 fresh_rows = [
-                    row for row in connected_rows if row.get("fresh")]
+                    row for row in connected_rows
+                    if row.get("fresh") and row.get("freshness") not in (
+                        "stale", "cached", "unavailable")]
+                fresh_calibrated_rows = [
+                    row for row in connected_rows
+                    if row.get("fresh") and row.get("calibrated") and
+                    row.get("freshness") not in (
+                        "stale", "cached", "unavailable")]
                 calibrated_rows = [
                     row for row in connected_rows if row.get("calibrated")]
+                stale_rows = [
+                    row for row in rows
+                    if row.get("freshness") == "stale" or
+                    (
+                        measurement == "rssi" and
+                        row.get("sample_age") is not None and
+                        float(row.get("sample_age") or 0) >
+                        _RSSI_STALE_AFTER_SECONDS
+                    )
+                ]
+                cached_rows = [
+                    row for row in rows
+                    if row.get("freshness") == "cached"]
                 route_available = (
                     measurement in routes_by_receiver.get(receiver_id, set()))
                 runtime_available = bool(
@@ -1747,8 +1967,30 @@ class SensingEngine:
                     "fresh": bool(fresh_rows),
                     "freshness": (
                         "fresh" if fresh_rows else
-                        "cached" if connected_rows else
-                        "stale" if rows else "unavailable"),
+                        "stale" if stale_rows else
+                        "cached" if cached_rows else
+                        "unavailable" if rows else "unavailable"),
+                    "communication_status": (
+                        "communicating"
+                        if any(
+                            row.get("connected") and
+                            (
+                                row.get("freshness") in ("fresh", "cached") or
+                                (
+                                    row.get("fresh") and
+                                    row.get("freshness") not in (
+                                        "stale", "unavailable")
+                                )
+                            )
+                            for row in rows)
+                        else "no_recent_communication" if rows else "unknown"),
+                    "communication_transport": (
+                        "linux_wifi_capture"
+                        if receiver.get("type") == "linux_wifi" and
+                        measurement == "rssi" else
+                        "esp32_udp"
+                        if receiver.get("type") == "esp32_csi" else
+                        "not_applicable"),
                     "calibration_status": (
                         "unsupported" if not supported else
                         "migration_pending" if pending_reason else
@@ -1782,7 +2024,8 @@ class SensingEngine:
                     route_available and mode_eligible[measurement])
                 contributing = bool(
                     eligible and measurement in active_sensors and
-                    technology_ready.get(measurement) and calibrated_rows)
+                    technology_ready.get(measurement) and
+                    detection_update_advanced and fresh_calibrated_rows)
                 status["eligible_for_detection"] = eligible
                 status["contributing"] = contributing
                 reason = None
@@ -1802,12 +2045,16 @@ class SensingEngine:
                     if (configured_mode == "fallback" and active_sensors and
                             measurement not in active_sensors):
                         reason = "fallback_selected_other_technology"
+                    elif not technology_ready.get(measurement):
+                        reason = "technology_not_ready"
                     elif not connected_rows:
                         reason = "measurement_unavailable"
                     elif not fresh_rows:
                         reason = "measurement_stale"
-                    elif not calibrated_rows:
+                    elif not fresh_calibrated_rows:
                         reason = "calibration_not_ready"
+                    elif not detection_update_advanced:
+                        reason = "detection_update_not_advanced"
                     else:
                         reason = "technology_not_active_in_current_decision"
                 status["not_contributing_reason"] = (
@@ -1839,7 +2086,9 @@ class SensingEngine:
         return self._receiver_measurement_statuses(
             configured_mode=configured_mode,
             active_sensors=active_sensors,
-            technology_ready=technology_ready)
+            technology_ready=technology_ready,
+            detection_update_advanced=(
+                self._last_detection_update_advanced))
 
     def _current_sensing_mode(self) -> str:
         """Derive auto mode from enabled, non-overridden technologies."""
@@ -5766,6 +6015,10 @@ class SensingEngine:
                 self._configured_calibration_paths())
             self.snapshot.sensing_measurements = (
                 self._sensing_measurement_view())
+            self.snapshot.sensing_routes = self._configured_sensing_routes(
+                receiver_rows=self.snapshot.receivers,
+                measurement_rows=self.snapshot.sensing_measurements,
+                sensing_links=self.snapshot.sensing_links)
             self.snapshot.topology_config_editable = bool(
                 self.topology_config_path)
             payload = self.snapshot.to_dict()
@@ -6077,6 +6330,10 @@ class SensingEngine:
                 self.snapshot.configured_sensing_mode)
             self.snapshot.sensing_measurements = (
                 self._sensing_measurement_view())
+            self.snapshot.sensing_routes = self._configured_sensing_routes(
+                receiver_rows=self.snapshot.receivers,
+                measurement_rows=self.snapshot.sensing_measurements,
+                sensing_links=self.snapshot.sensing_links)
             return self.snapshot.to_dict()
 
     def export_calibrations(self) -> dict:
@@ -7132,6 +7389,7 @@ class SensingEngine:
                 status == "calibrating", ts,
                 reason=f"mode={mode}; {mode_reason or status}")
         requested = configured_mode or self._configured_mode_for_display()
+        self._last_detection_update_advanced = False
         active_sensors = (
             {active_technology}
             if requested == "fallback" and active_technology in ("rssi", "csi")
@@ -7194,11 +7452,16 @@ class SensingEngine:
                         sensor_health.get(technology, {}).get("connected") and
                         sensor_health.get(technology, {}).get("calibrated"))
                     for technology in ("rssi", "csi")
-                })
+                },
+                detection_update_advanced=False)
             self.snapshot.calibration_paths = (
                 self._configured_calibration_paths())
             self.snapshot.sensing_measurements = (
                 self._sensing_measurement_view())
+            self.snapshot.sensing_routes = self._configured_sensing_routes(
+                receiver_rows=self.snapshot.receivers,
+                measurement_rows=self.snapshot.sensing_measurements,
+                sensing_links=self.snapshot.sensing_links)
             self.snapshot.topology_config_editable = bool(
                 self.topology_config_path)
             self.snapshot.calib_remaining = max(
@@ -7353,6 +7616,7 @@ class SensingEngine:
             advance_state = (
                 bool(self._rssi_fresh_bssids)
                 if current_mode in ("rssi", "hybrid") else True)
+        self._last_detection_update_advanced = bool(advance_state)
         if not self._diagnostic_unavailable:
             self._record_calibration_status(
                 calibrating or mode_status == "calibrating", sample.ts,
@@ -7444,6 +7708,24 @@ class SensingEngine:
             active_sensors=selected_confirmation_sensors)
         self._set_confirmation_threshold_report(
             self._confirmation_snapshot, selected_confirmation_sensors)
+        measurement_view = self._sensing_measurement_view()
+        receiver_statuses = self._receiver_measurement_statuses(
+            configured_mode=(
+                configured_mode or self._configured_mode_for_display()),
+            active_sensors=selected_confirmation_sensors,
+            technology_ready={
+                technology: bool(
+                    health.get(technology, {}).get("connected") and
+                    health.get(technology, {}).get("calibrated"))
+                for technology in ("rssi", "csi")
+            },
+            measurement_rows=measurement_view,
+            detection_update_advanced=bool(advance_state))
+        sensing_links = self._configured_sensing_links()
+        sensing_routes = self._configured_sensing_routes(
+            receiver_rows=receiver_statuses,
+            measurement_rows=measurement_view,
+            sensing_links=sensing_links)
         snap = Snapshot(
             ts=sample.ts,
             sample_interval_seconds=self.interval,
@@ -7501,19 +7783,10 @@ class SensingEngine:
             },
             disabled_receivers=sorted(self._disabled_receivers),
             access_points=self._configured_access_points(),
-            receivers=self._receiver_measurement_statuses(
-                configured_mode=(
-                    configured_mode or self._configured_mode_for_display()),
-                active_sensors=selected_confirmation_sensors,
-                technology_ready={
-                    technology: bool(
-                        health.get(technology, {}).get("connected") and
-                        health.get(technology, {}).get("calibrated"))
-                    for technology in ("rssi", "csi")
-                },
-                measurement_rows=self._all_signal_measurements()),
-            sensing_links=self._configured_sensing_links(),
-            sensing_measurements=self._sensing_measurement_view(),
+            receivers=receiver_statuses,
+            sensing_links=sensing_links,
+            sensing_routes=sensing_routes,
+            sensing_measurements=measurement_view,
             calibration_paths=self._configured_calibration_paths(),
             topology_config_editable=bool(self.topology_config_path),
             fingerprint=fingerprint,

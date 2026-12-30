@@ -6062,8 +6062,11 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("row.signal_type==='csi'", html)
                 self.assertIn("CSI motion score:", html)
                 self.assertIn("not-seen", html)
-                self.assertIn("not-reachable", html)
-                self.assertIn("everCalibrated", html)
+                self.assertIn("sensing_routes", html)
+                self.assertIn("Observed by", html)
+                self.assertIn("No sample observed", html)
+                self.assertNotIn("not-reachable", html)
+                self.assertNotIn("everCalibrated", html)
                 self.assertNotIn("requestBssidRecalibration", html)
                 self.assertIn("requestPairRecalibration", html)
                 self.assertIn('id="calibration-pair-list"', html)
@@ -7051,6 +7054,55 @@ class ServerAndDashboardTests(unittest.TestCase):
             self.assertTrue(
                 receiver["measurements"]["csi"]["contributing"])
 
+            stale_rows = [
+                {
+                    **row,
+                    "fresh": False,
+                    "freshness": "stale",
+                    "sample_age": 8.0,
+                }
+                if row["signal_type"] == "rssi" else row
+                for row in rows
+            ]
+            stale_status = engine._receiver_measurement_statuses(
+                configured_mode="rssi", active_sensors={"rssi"},
+                technology_ready={"rssi": True, "csi": True},
+                measurement_rows=stale_rows)
+            rssi_status = next(
+                row for row in stale_status if row["id"] == "esp-a"
+            )["measurements"]["rssi"]
+            self.assertEqual(rssi_status["freshness"], "stale")
+            self.assertFalse(rssi_status["contributing"])
+            self.assertEqual(
+                rssi_status["not_contributing_reason"], "measurement_stale")
+            mixed_freshness_rows = stale_rows + [{
+                **rows[0],
+                "bssid": "02:00:00:00:00:03",
+                "fresh": False,
+                "freshness": "cached",
+                "sample_age": 1.0,
+            }]
+            mixed_status = engine._receiver_measurement_statuses(
+                configured_mode="rssi", active_sensors={"rssi"},
+                technology_ready={"rssi": True, "csi": True},
+                measurement_rows=mixed_freshness_rows)
+            rssi_status = next(
+                row for row in mixed_status if row["id"] == "esp-a"
+            )["measurements"]["rssi"]
+            self.assertEqual(rssi_status["freshness"], "stale")
+
+            paused_status = engine._receiver_measurement_statuses(
+                configured_mode="rssi", active_sensors={"rssi"},
+                technology_ready={"rssi": True, "csi": True},
+                measurement_rows=rows, detection_update_advanced=False)
+            rssi_status = next(
+                row for row in paused_status if row["id"] == "esp-a"
+            )["measurements"]["rssi"]
+            self.assertFalse(rssi_status["contributing"])
+            self.assertEqual(
+                rssi_status["not_contributing_reason"],
+                "detection_update_not_advanced")
+
             engine.set_sensing_mode("rssi")
             receiver = next(
                 row for row in engine.get_snapshot()["receivers"]
@@ -7069,6 +7121,76 @@ class ServerAndDashboardTests(unittest.TestCase):
                     "csi_enabled": True,
                 })
             self.assertIn(b"400 Bad Request", invalid.splitlines()[0])
+
+    def test_sensing_routes_preserve_receiver_and_emitter_provenance(self):
+        config = load_topology_from_text(TopologyAndCsiTests.TOPOLOGY)
+        engine = SensingEngine(
+            NoRssiBackend(), topology_config=config, control_enabled=True)
+        engine.set_receiver_measurements("laptop", True, False)
+        engine.set_receiver_measurements("esp-a", True, True)
+        measurements = [{
+            "receiver_id": "laptop",
+            "signal_type": "rssi",
+            "bssid": TopologyAndCsiTests.BSSID_A,
+            "connected": True,
+            "fresh": True,
+            "freshness": "fresh",
+            "calibrated": True,
+            "sample_age": 0.2,
+            "ts": time.time(),
+            "value": 0.42,
+        }]
+        receiver_rows = engine._receiver_measurement_statuses(
+            configured_mode="rssi",
+            active_sensors={"rssi"},
+            technology_ready={"rssi": True, "csi": False},
+            measurement_rows=measurements,
+            detection_update_advanced=True)
+        routes = engine._configured_sensing_routes(
+            receiver_rows=receiver_rows,
+            measurement_rows=measurements,
+            sensing_links=engine._configured_sensing_links())
+        laptop_route = next(
+            route for route in routes
+            if route["receiver_id"] == "laptop" and
+            route["measurement"] == "rssi" and
+            route["bssid"] == TopologyAndCsiTests.BSSID_A)
+        esp_route = next(
+            route for route in routes
+            if route["receiver_id"] == "esp-a" and
+            route["measurement"] == "rssi" and
+            route["bssid"] == TopologyAndCsiTests.BSSID_A)
+        csi_route = next(
+            route for route in routes
+            if route["receiver_id"] == "esp-a" and
+            route["measurement"] == "csi")
+        self.assertEqual(laptop_route["status"], "fresh")
+        self.assertTrue(laptop_route["contributing"])
+        self.assertEqual(laptop_route["transport"], "linux_wifi_capture")
+        self.assertEqual(esp_route["status"], "no_sample")
+        self.assertTrue(esp_route["enabled"])
+        self.assertEqual(esp_route["transport"], "esp32_udp")
+        self.assertFalse(esp_route["contributing"])
+        self.assertIsNone(csi_route["bssid"])
+        self.assertEqual(csi_route["attribution_level"], "receiver")
+        engine._disabled_bssids_by_receiver["laptop"] = {
+            TopologyAndCsiTests.BSSID_A,
+        }
+        disabled_routes = engine._configured_sensing_routes(
+            receiver_rows=receiver_rows,
+            measurement_rows=measurements,
+            sensing_links=engine._configured_sensing_links())
+        disabled_route = next(
+            route for route in disabled_routes
+            if route["receiver_id"] == "laptop" and
+            route["measurement"] == "rssi" and
+            route["bssid"] == TopologyAndCsiTests.BSSID_A)
+        self.assertEqual(disabled_route["status"], "disabled")
+        self.assertFalse(disabled_route["enabled"])
+        engine._last_rssi_measurements = measurements
+        snapshot = engine.get_snapshot()
+        self.assertTrue(snapshot["sensing_routes"])
+        self.assertIn("sensing_routes", snapshot)
 
     def test_receiver_api_disables_receiver_without_editing_topology(self):
         config = load_topology_from_text(TopologyAndCsiTests.TOPOLOGY)
