@@ -6953,7 +6953,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("fetchControlled('/api/control'", html)
                 self.assertIn("CSI motion algorithm", html)
                 self.assertIn("/api/csi-algorithm", html)
-                self.assertIn("preserveSensorCards", html)
+                self.assertIn("const existing=new Map([...sensorCards.querySelectorAll(", html)
+                self.assertIn("existing.delete(receiver.id)", html)
                 self.assertIn("updateSensorCardTelemetry", html)
                 self.assertIn("const visibleReceivers=receivers;", html)
                 self.assertIn("const receiverLinks=allLinks.filter(", html)
@@ -7134,8 +7135,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn('id="simulate-failure"', html)
                 self.assertIn('id="sensor-cards"', html)
                 self.assertIn('id="advanced-sensor-config"', html)
-                self.assertIn("Advanced Receiver &amp; Emitter Configuration", html)
-                self.assertIn("Receiver availability", html)
+                self.assertIn("Receiver technical configuration", html)
+                self.assertIn("Configured receivers", html)
                 self.assertIn(
                     'data-settings-tab="receivers">Receivers &amp; Emitters</button>',
                     html)
@@ -7145,9 +7146,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("sensingLinkPending.has(link.id)", html)
                 self.assertIn("configured_transmitter_count", html)
                 self.assertIn("sensor-calibration-paths", html)
-                self.assertIn(
-                    ".sensor-card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))",
-                    html)
+                self.assertIn(".sensor-card-grid{display:grid;", html)
+                self.assertIn("minmax(min(100%,360px),1fr)", html)
                 self.assertIn(
                     ".sensor-advanced-content{grid-template-columns:1fr}",
                     html)
@@ -7165,8 +7165,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn('id="scope-tooltip"', html)
                 self.assertIn("Motion energy:", html)
                 self.assertIn("Capabilities and integrations", html)
-                self.assertIn("Individual sensing links", html)
-                self.assertIn("does not identify the source of a CSI frame", html)
+                self.assertIn("Configured sensing links", html)
+                self.assertIn("does not identify a CSI-frame source", html)
                 self.assertIn("7-day average · by hour", html)
                 self.assertLess(html.index('id="tab-button-overview"'),
                                 html.index('id="tab-button-signals"'))

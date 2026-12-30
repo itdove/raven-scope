@@ -34,6 +34,12 @@ const changeCsiAlgorithmSource = between(
 const updateMeasurementPanelSource = between(
   scripts, 'function updateReceiverMeasurementPanel(',
   'function renderReceiverMeasurementPanel(');
+const receiverCardDetailsSource = between(
+  scripts, 'function receiverCardDisplayType(',
+  'function updateSensorCardTelemetry(');
+const receiverCapabilitySource = between(
+  scripts, 'function receiverMeasurementCapabilityMessage(',
+  'function receiverFrameRssiMeasurement(');
 const measurementPanelSource = between(
   scripts, 'function renderReceiverMeasurementPanel(',
   'function updateSensorCardTelemetry(');
@@ -230,9 +236,110 @@ test('receiver cards expose only API-supported measurements and do not follow gl
   assert.match(measurementPanelSource, /if\(measurement==='csi'\)/);
   assert.match(measurementPanelSource, /dataset\.controlKind='csi-algorithm'/);
   assert.match(updateMeasurementPanelSource, /receiverMeasurementPending/);
-  assert.match(receiverCardSource, /receiverSupportedMeasurements\(receiver\)/);
+  assert.match(receiverCardDetailsSource, /receiverSupportedMeasurements\(receiver\)/);
+  assert.match(receiverCardSource, /createElement\('details'\)/);
+  assert.match(receiverCardSource, /Technical details/);
+  assert.match(receiverCardSource, /Monitored emitters \/ BSSIDs/);
   assert.doesNotMatch(receiverCardSource, /configured_sensing_mode|sensing_mode/);
   assert.doesNotMatch(measurementPanelSource, /receiver-mode/);
+});
+
+test('receiver cards distinguish Linux and ESP32, metadata, and zero-link admin state', () => {
+  const context = makeMeasurementContext({
+    receiverSupportedMeasurements: receiver =>
+      Object.keys(receiver.measurements || {}).filter(key =>
+        receiver.measurements[key].supported === true),
+    receiverMeasurementCapabilityState: () => 'unsupported',
+    receiverMeasurementTelemetry: (receiver, measurement) => ({
+      communication: receiver.measurements?.[measurement]?.communication_status
+        || 'Unknown',
+      transport: receiver.type === 'esp32_csi' ? 'ESP32 UDP' : 'Linux Wi-Fi capture',
+    }),
+    configuredBssidInventory: () => [],
+    optionalGraphNumber: value => value == null ? null : Number(value),
+  });
+  vm.runInContext(receiverCardDetailsSource, context);
+  vm.runInContext(receiverCapabilitySource, context);
+  assert.equal(
+    context.receiverCardDisplayType({type: 'linux_wifi'}),
+    'Linux Wi-Fi receiver');
+  assert.equal(
+    context.receiverCardDisplayType({type: 'esp32_csi'}),
+    'ESP32 CSI receiver');
+  assert.equal(
+    context.receiverMetadataAvailabilitySummary({type: 'linux_wifi'}),
+    'Not applicable to Linux Wi-Fi capture');
+  assert.equal(
+    context.receiverMetadataAvailabilitySummary({type: 'esp32_csi'}),
+    'Unavailable · no runtime metadata received');
+  const receiver = {
+    id: 'linux-zero-links',
+    name: 'Linux zero links',
+    type: 'linux_wifi',
+    enabled: false,
+    measurements: {
+      rssi: {
+        supported: true,
+        communication_status: 'communicating',
+        communication_transport: 'linux_wifi_capture',
+      },
+    },
+  };
+  assert.equal(
+    context.receiverCommunicationSummary(receiver, {}),
+    'RSSI: Communicating · Linux Wi-Fi capture');
+  assert.equal(
+    context.receiverEmitterSummary(receiver, [], {}),
+    'RSSI · no sensing link configured');
+  receiver.measurements.csi = {supported: false};
+  assert.equal(context.receiverCapabilityLabel(receiver, {}), 'RSSI · CSI unsupported');
+  assert.match(
+    context.receiverMeasurementCapabilityMessage('partial', receiver),
+    /CSI is explicitly unsupported/);
+  assert.match(receiverCardDetailsSource, /receiverEnabled=receiver\.enabled!==false/);
+  assert.doesNotMatch(receiverCardDetailsSource, /receiverLinks\.length\).*toggle\.disabled/);
+});
+
+test('telemetry refresh does not overwrite a focused receiver technology toggle', () => {
+  const toggle = {checked: false, disabled: false};
+  const panel = {
+    dataset: {measurement: 'rssi'},
+    querySelector(selector) {
+      return selector === '[data-measurement-toggle]' ? toggle : null;
+    },
+    querySelectorAll() { return []; },
+  };
+  const receiver = {id: 'linux-1'};
+  const context = makeMeasurementContext({
+    document: {activeElement: toggle},
+    receiverMeasurementPending: new Set(),
+    csiAlgorithmPendingSelection: new Map(),
+    csiAlgorithmPending: new Set(),
+    receiverMeasurementTelemetry: () => ({
+      configured: true,
+      routeAvailable: true,
+      runtimeAvailable: true,
+      communication: 'Communicating',
+      transport: 'Linux Wi-Fi capture',
+      freshness: 'Fresh',
+      calibration: 'Ready',
+      eligible: true,
+      contributing: true,
+      reason: '',
+      signal: 'RSSI -60 dBm',
+      algorithm: 'N/A',
+      processorAlgorithm: 'N/A',
+      runtimeStatus: 'ready',
+      calibrationAvailability: 'N/A',
+      migrationPending: false,
+    }),
+  });
+  vm.runInContext(updateMeasurementPanelSource, context);
+  context.updateReceiverMeasurementPanel(
+    panel, receiver, {control_enabled: true, topology_config_editable: true});
+  assert.equal(toggle.checked, false);
+  assert.equal(toggle.disabled, false);
+  assert.equal(context.document.activeElement, toggle);
 });
 
 test('missing capabilities stay non-actionable and reconcile when a compatible API arrives', () => {

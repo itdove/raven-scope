@@ -135,6 +135,25 @@ body{
 .tab-panel[hidden]{display:none!important}
 .tab-panel{width:100%;min-width:0;animation:tab-in .18s ease-out}
 .settings-subpanel{min-width:0}
+.receiver-workspace-head{display:flex;align-items:flex-end;justify-content:space-between;
+  gap:12px;margin:4px 0 10px}
+.receiver-workspace-head h2{margin:0;font-size:19px;font-weight:650}
+.receiver-workspace-head p{margin:4px 0 0;color:var(--faint);font-size:10px;line-height:1.4}
+.receiver-view-nav{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 12px;
+  padding:5px;border:1px solid var(--stroke);border-radius:12px;
+  background:rgba(255,255,255,.035)}
+.receiver-view-nav button{flex:1 1 120px;min-width:0;min-height:36px;padding:0 12px;
+  border:1px solid transparent;border-radius:8px;background:transparent;
+  color:var(--dim);font:600 11px var(--ui);cursor:pointer}
+.receiver-view-nav button:hover{background:rgba(255,255,255,.055);color:var(--text)}
+.receiver-view-nav button[aria-selected=true]{border-color:rgba(47,227,207,.32);
+  background:rgba(47,227,207,.11);color:var(--teal)}
+.receiver-view-nav button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.receiver-view-panel{width:100%;min-width:0}
+.receiver-view-panel[hidden]{display:none!important}
+.radio-links-workspace{padding:14px}
+.radio-links-workspace>.eyebrow:not(:first-child){margin-top:16px}
+.radio-links-workspace .sensor-show-all{margin:10px 0}
 #dashboard-main{width:100%;min-width:0}
 @keyframes tab-in{from{opacity:.72;transform:translateY(3px)}to{opacity:1;transform:none}}
 .tab-panel .grid{margin:0}
@@ -277,13 +296,16 @@ body{
 .radio-method-error{font-size:10px;color:var(--crit);margin-top:8px;min-height:14px}
 .sensor-overview{margin:12px 0}
 .sensor-overview-note{margin-top:5px;color:var(--faint);font-size:10px;line-height:1.45}
-.sensor-card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
+.sensor-card-grid{display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));
   gap:10px;margin-top:11px}
 .sensor-summary-card{min-width:0;padding:12px;border:1px solid var(--stroke);
   border-radius:12px;background:rgba(255,255,255,.025)}
 .sensor-summary-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .sensor-summary-name{min-width:0;font-size:13px;font-weight:650;overflow-wrap:anywhere}
-.sensor-summary-technology{display:inline-block;margin-top:3px;color:var(--teal);
+.sensor-summary-type{display:block;margin-top:4px;color:var(--faint);
+  font:9px var(--mono);overflow-wrap:anywhere}
+.sensor-summary-technology{display:block;margin-top:3px;color:var(--teal);
   font:9px var(--mono);letter-spacing:.03em}
 .sensor-primary-toggle{display:flex;align-items:center;gap:7px;flex:0 0 auto;
   color:var(--faint);font:9px var(--mono);cursor:pointer}
@@ -301,11 +323,11 @@ body{
 .sensor-measurement-toggle input:disabled{cursor:not-allowed}
 .sensor-measurement-details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   gap:6px 9px}
-.sensor-measurement-detail{min-width:0;color:var(--faint);font:9px var(--mono);
+.sensor-measurement-detail{min-width:0;color:var(--dim);font:11px var(--mono);
   line-height:1.4;overflow-wrap:anywhere}
 .sensor-measurement-detail.wide{grid-column:1/-1}
 .sensor-measurement-detail strong{display:block;margin-bottom:2px;color:var(--dim);
-  font:8px var(--mono);text-transform:uppercase;letter-spacing:.04em}
+  font:9px var(--mono);text-transform:uppercase;letter-spacing:.04em}
 .sensor-measurement-note{grid-column:1/-1;margin-top:2px;color:var(--faint);
   font-size:9px;line-height:1.4;overflow-wrap:anywhere}
 .sensor-measurement-note.blocked{color:var(--amber)}
@@ -316,10 +338,24 @@ body{
 .sensor-summary-details{display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;
   margin:10px 0 8px}
-.sensor-summary-detail{min-width:0;color:var(--faint);font:9px var(--mono);
+.sensor-summary-detail{min-width:0;color:var(--dim);font:11px var(--mono);
   overflow-wrap:anywhere}
 .sensor-summary-detail strong{display:block;margin-bottom:2px;color:var(--dim);
-  font:8px var(--mono);text-transform:uppercase;letter-spacing:.04em}
+  font:9px var(--mono);text-transform:uppercase;letter-spacing:.04em}
+.sensor-summary-detail.wide{grid-column:1/-1}
+.sensor-card-technical{margin-top:9px;border-top:1px solid var(--stroke);padding-top:7px}
+.sensor-card-technical>summary{display:flex;align-items:center;gap:7px;
+  min-height:30px;list-style:none;cursor:pointer;color:var(--blue);
+  font:9px var(--mono)}
+.sensor-card-technical>summary::-webkit-details-marker{display:none}
+.sensor-card-technical>summary::before{content:"＋";font:12px var(--mono);color:var(--teal)}
+.sensor-card-technical[open]>summary::before{content:"−"}
+.sensor-card-technical-body{display:grid;gap:7px;padding:7px 0 2px}
+.sensor-card-technical-body .sensor-advanced-receiver{margin:0}
+.sensor-card-technical-body .sensor-advanced-receiver>strong,
+.sensor-card-technical-body .sensor-advanced-receiver>b{display:none}
+.sensor-card-summary-note{color:var(--faint);font:9px/1.45 var(--mono);
+  overflow-wrap:anywhere}
 .sensor-status-row{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .sensor-status-pill{padding:4px 7px;border:1px solid var(--stroke);
   border-radius:99px;color:var(--dim);font:8px var(--mono);text-transform:uppercase}
@@ -484,6 +520,28 @@ body{
   .sensor-advanced>summary small{max-width:48%;text-align:right}
   .calibration-pair-row{grid-template-columns:minmax(0,1fr)}
   .calibration-pair-button{justify-self:start}
+  .receiver-workspace-head{align-items:flex-start}
+  .receiver-view-nav button{flex:1 1 90px;padding-inline:8px}
+  .sensor-summary-details{grid-template-columns:minmax(0,1fr)}
+  .sensor-summary-detail.wide{grid-column:auto}
+  .sensor-measurement-head{align-items:flex-start;flex-wrap:wrap}
+  .sensor-measurement-toggle{margin-left:auto}
+}
+@media(min-width:701px) and (max-width:1199px){
+  .sensor-card-grid{
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))
+  }
+}
+@media(min-width:1200px){
+  .sensor-card-grid{
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))
+  }
+}
+@media(max-width:360px){
+  .receiver-view-nav{gap:3px;padding:4px}
+  .receiver-view-nav button{flex-basis:85px;font-size:10px;padding-inline:5px}
+  .sensor-summary-head{gap:7px}
+  .sensor-primary-toggle{gap:4px;font-size:8px}
 }
 .auth-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;
   padding:18px;background:rgba(0,0,0,.68);backdrop-filter:blur(8px)}
@@ -1256,63 +1314,105 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
       </section>
       <section class="tab-panel settings-subpanel" id="settings-tab-receivers"
         role="tabpanel" aria-labelledby="settings-tab-button-receivers" hidden>
-      <section class="card glass sensor-overview" aria-labelledby="sensors-title">
-        <div class="eyebrow" id="sensors-title">Receiver availability
-          <span class="u">hardware controls</span></div>
-        <div class="sensor-overview-note">
-          Each switch controls one receiver. Healthy sensing technologies
-          outside the selected mode remain monitored for diagnostics and
-          fallback.
-        </div>
-        <div class="sensor-card-grid" id="sensor-cards"></div>
-      </section>
+        <header class="receiver-workspace-head">
+          <div>
+            <h2>Receivers &amp; Emitters</h2>
+            <p>Manage configured receivers, emitters, and their radio links.</p>
+          </div>
+        </header>
+        <nav id="receiver-view-nav" class="receiver-view-nav" role="tablist"
+          aria-label="Receivers and emitters views">
+          <button id="receiver-view-button-receivers" role="tab"
+            aria-controls="receiver-view-receivers" aria-selected="true"
+            tabindex="0" data-receiver-view="receivers">Receivers</button>
+          <button id="receiver-view-button-emitters" role="tab"
+            aria-controls="receiver-view-emitters" aria-selected="false"
+            tabindex="-1" data-receiver-view="emitters">Emitters</button>
+          <button id="receiver-view-button-radio-links" role="tab"
+            aria-controls="receiver-view-radio-links" aria-selected="false"
+            tabindex="-1" data-receiver-view="radio-links">Radio links</button>
+        </nav>
+        <div class="radio-method-error" id="radio-method-error"
+          role="status"></div>
 
-      <details class="sensor-advanced glass" id="advanced-sensor-config">
-        <summary>
-          <span>Advanced Receiver &amp; Emitter Configuration</span>
-          <small>Receiver panes · emitter paths · CSI channel candidates</small>
-        </summary>
-        <div class="sensor-advanced-content">
-          <label class="sensor-show-all">
-            <input id="sensor-show-all-technologies" type="checkbox">
-            Show all technologies (troubleshooting)
-          </label>
-          <section class="sensor-advanced-block">
-            <div class="eyebrow">One pane per receiver</div>
-            <div class="receiver-list" id="receiver-list"></div>
-            <div class="eyebrow">Individual sensing links</div>
+        <section class="receiver-view-panel" id="receiver-view-receivers"
+          role="tabpanel" aria-labelledby="receiver-view-button-receivers">
+          <section class="card glass sensor-overview" aria-labelledby="sensors-title">
+            <div class="eyebrow" id="sensors-title">Configured receivers
+              <span class="u">common Linux and ESP32 cards</span></div>
+            <div class="sensor-overview-note">
+              Administrative receiver state, technology preferences, communication,
+              measurement freshness, and calibration are independent facts.
+            </div>
+            <div class="sensor-card-grid" id="sensor-cards"></div>
+          </section>
+
+          <details class="sensor-advanced glass" id="advanced-sensor-config">
+            <summary>
+              <span>Receiver technical configuration</span>
+              <small>Identity · metadata · BSSID preferences · CSI candidates</small>
+            </summary>
+            <div class="sensor-advanced-content">
+              <section class="sensor-advanced-block">
+                <div class="eyebrow">Receiver identity and route details</div>
+                <div class="receiver-list" id="receiver-list"></div>
+                <div class="sensor-routing-note">
+                  CSI remains receiver-level. A matching emitter/channel is a
+                  candidate only and does not identify a CSI-frame source.
+                </div>
+              </section>
+            </div>
+          </details>
+        </section>
+
+        <section class="receiver-view-panel" id="receiver-view-emitters"
+          role="tabpanel" aria-labelledby="receiver-view-button-emitters" hidden>
+          <section class="card glass emitter-existing-view">
+            <div class="eyebrow">RSSI emitter routes
+              <span class="u">receiver-scoped · live status</span></div>
+            <div class="sensor-routing-note">
+              Receiver/BSSID route observations remain separate. “No sample
+              observed” does not mean disabled; receiver-level freshness does
+              not prove that every configured route is producing measurements.
+            </div>
+            <div class="radio-method-list" id="measurement-list"></div>
+          </section>
+          <div class="card glass sensor-live-measurements">
+            <div class="eyebrow">Emitter &amp; receiver measurements
+              <span class="u">per-BSSID + receiver-level CSI/RSSI</span></div>
+            <div class="sensor-routing-note">
+              RSSI motion energy and CSI motion score use separate scales. CSI
+              signal quality is shown independently from motion. This view shows
+              per-BSSID paths plus separate receiver-level CSI and ADR-018 RSSI
+              scores by node and its latest operating channel. A channel match
+              does not identify an emitter.
+            </div>
+            <div class="links" id="links"></div>
+            <div class="config-error" id="topology-config-error"></div>
+          </div>
+        </section>
+
+        <section class="receiver-view-panel" id="receiver-view-radio-links"
+          role="tabpanel" aria-labelledby="receiver-view-button-radio-links"
+          hidden>
+          <section class="sensor-advanced glass radio-links-workspace"
+            id="radio-links-config">
+            <div class="eyebrow">Configured sensing links
+              <span class="u">canonical link controls</span></div>
+            <div class="sensor-routing-note">
+              Link preferences are independent from receiver, technology,
+              emitter, and BSSID administration.
+            </div>
+            <label class="sensor-show-all">
+              <input id="sensor-show-all-technologies" type="checkbox">
+              Show all technologies (troubleshooting)
+            </label>
             <div class="radio-method-list" id="radio-method-list"></div>
             <div class="eyebrow">Per-path calibration status
               <span class="u">receiver · BSSID · technology</span></div>
             <div class="radio-method-list" id="sensor-calibration-paths"></div>
           </section>
-          <section class="sensor-advanced-block">
-            <div class="eyebrow">RSSI emitter routes
-              <span class="u">receiver-scoped · live status</span></div>
-            <div class="radio-method-list" id="measurement-list"></div>
-            <div class="sensor-routing-note">
-              CSI stays receiver-level. Matching an emitter's configured or
-              observed channel marks it only as an on-channel candidate; it
-              does not identify the source of a CSI frame.
-            </div>
-          </section>
-        </div>
-        <div class="radio-method-error" id="radio-method-error" role="status"></div>
-      </details>
-
-      <div class="card glass sensor-live-measurements">
-        <div class="eyebrow">Emitter &amp; receiver measurements
-          <span class="u">per-BSSID + receiver-level CSI/RSSI</span></div>
-        <div class="sensor-routing-note">
-          RSSI motion energy and CSI motion score use separate scales. CSI
-          signal quality is shown independently from motion. This view shows
-          per-BSSID paths plus separate receiver-level CSI and ADR-018 RSSI
-          scores by node and its latest operating channel. A channel match
-          does not identify an emitter.
-        </div>
-        <div class="links" id="links"></div>
-        <div class="config-error" id="topology-config-error"></div>
-      </div>
+        </section>
       </section>
 
       <section class="tab-panel settings-subpanel"
@@ -1472,7 +1572,23 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
 const $ = s => document.querySelector(s);
 const mainTabs=['overview','signals','rooms','history','settings'];
 const settingsTabs=['detection','receivers','calibration','alarms','diagnostics'];
+const receiverViews=['receivers','emitters','radio-links'];
 let activeSettingsTab='detection';
+let activeReceiverView='receivers';
+function activateReceiverView(name,focus=false){
+  if(!receiverViews.includes(name))return;
+  receiverViews.forEach(view=>{
+    const button=$(`#receiver-view-button-${view}`);
+    const panel=$(`#receiver-view-${view}`);
+    const active=view===name;
+    button.setAttribute('aria-selected',String(active));
+    button.tabIndex=active?0:-1;
+    panel.hidden=!active;
+  });
+  activeReceiverView=name;
+  try{localStorage.setItem('ravenscope.activeReceiverView',name);}catch(_error){}
+  if(focus)$(`#receiver-view-button-${name}`).focus();
+}
 function activateSettingsTab(name,focus=false){
   if(!settingsTabs.includes(name))return;
   settingsTabs.forEach(tab=>{
@@ -1537,6 +1653,21 @@ document.querySelectorAll('#settings-tab-nav [role="tab"]').forEach(button=>{
     activateSettingsTab(settingsTabs[next],true);
   });
 });
+document.querySelectorAll('#receiver-view-nav [role="tab"]').forEach(button=>{
+  button.addEventListener('click',()=>activateReceiverView(button.dataset.receiverView));
+  button.addEventListener('keydown',event=>{
+    const current=receiverViews.indexOf(button.dataset.receiverView);
+    let next=current;
+    if(event.key==='ArrowRight')next=(current+1)%receiverViews.length;
+    else if(event.key==='ArrowLeft')
+      next=(current+receiverViews.length-1)%receiverViews.length;
+    else if(event.key==='Home')next=0;
+    else if(event.key==='End')next=receiverViews.length-1;
+    else return;
+    event.preventDefault();
+    activateReceiverView(receiverViews[next],true);
+  });
+});
 let initialMainTab='overview';
 try{
   const savedTab=localStorage.getItem('ravenscope.activeTab');
@@ -1552,7 +1683,10 @@ try{
   else if(savedTab==='diagnostics')activeSettingsTab='diagnostics';
   const savedSettingsTab=localStorage.getItem('ravenscope.activeSettingsTab');
   if(settingsTabs.includes(savedSettingsTab))activeSettingsTab=savedSettingsTab;
+  const savedReceiverView=localStorage.getItem('ravenscope.activeReceiverView');
+  if(receiverViews.includes(savedReceiverView))activeReceiverView=savedReceiverView;
 }catch(_error){}
+activateReceiverView(activeReceiverView);
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function graphPreference(key,fallback){
   try{return localStorage.getItem(key)||fallback;}catch(e){return fallback;}
@@ -1941,6 +2075,11 @@ function currentGraphSourceBssid(link){
     return '';
   return normalizedGraphBssid(link.monitored_source_bssid);
 }
+function currentEsp32RssiGraphLinkId(link){
+  const bssid=currentGraphSourceBssid(link)||'receiver-level';
+  const context=link.radio_link_context_id||link.source_context_id;
+  return `${link.receiver}|${bssid}|rssi${context?`|${context}`:''}`;
+}
 function rawRssiGraphLinkId(row){
   const linkId=String(row.link_id||
     `${row.receiver_id||row.receiver||'unknown'}|`+
@@ -1965,6 +2104,10 @@ function matchingGraphLink(row,links,receivers){
     graphLinkTypes(link,receiver).includes(type));
   const linkId=String(row.link_id||'');
   const bssid=normalizedGraphBssid(row.bssid);
+  if(receiver?.type==='esp32_csi'&&type==='rssi'){
+    return candidates.find(link=>
+      linkId&&linkId===currentEsp32RssiGraphLinkId(link))||null;
+  }
   const exact=candidates.find(link=>{
     const identity=link.measurement==='csi'
       ?normalizedGraphBssid(link.monitored_source_bssid)||'receiver-level'
@@ -2001,25 +2144,7 @@ function buildGraphSeries(rows,links,accessPoints,receivers,snapshot){
     const receiver=receiverById.get(link.receiver)||{};
     const configuredEnabled=link.configured_enabled!==false;
     const receiverEnabled=link.receiver_enabled!==false&&receiver.enabled!==false;
-    if(link.measurement==='rssi'){
-      aps.forEach(ap=>(ap.bssids||[]).forEach(rawBssid=>{
-        const bssid=normalizedGraphBssid(rawBssid);
-        const pathEnabled=!(disabledByReceiver[link.receiver]||[])
-          .some(item=>normalizedGraphBssid(item)===bssid);
-        const row={
-          link_id:`${link.receiver}|${bssid}|rssi`,receiver_id:link.receiver,
-          receiver_name:link.receiver_name||receiver.name,
-          receiver_location:link.receiver_location||receiver.location,
-          signal_type:'rssi',bssid,attribution_level:'transmitter',
-          access_point_name:ap.name,access_point_location:ap.location,
-        };
-        ensureGraphSeries(map,row,'rssi',aps,{
-          configured:true,pathEnabled:configuredEnabled&&pathEnabled,
-          receiverEnabled,sourceMethod:'receiver-observed BSSID',
-        });
-      }));
-      return;
-    }
+    if(link.measurement==='rssi')return;
     graphLinkTypes(link,receiver).forEach(type=>{
       const source=link.monitored_source||{};
       const sourceBssid=currentGraphSourceBssid(link);
@@ -2060,25 +2185,48 @@ function buildGraphSeries(rows,links,accessPoints,receivers,snapshot){
     const metadataFresh=match?.metadata_status==='fresh'&&
       match?.source_transition_pending!==true;
     const linkId=String(row.link_id||'');
+    const currentRoutes=Array.isArray(snapshot?.sensing_routes)
+      ?snapshot.sensing_routes:null;
+    const currentRoute=currentRoutes?.find(route=>
+      route.receiver_id===(row.receiver_id||row.receiver)&&
+      route.measurement===type&&
+      normalizedGraphBssid(route.bssid)===normalizedGraphBssid(row.bssid));
     const csiRouteAvailable=(links||[]).some(link=>
       link.receiver===(row.receiver_id||row.receiver)&&
       link.measurement==='csi'&&graphLinkTypes(link,receiver).includes(type));
+    const esp32RssiRouteAvailable=type==='rssi'&&
+      receiver.type==='esp32_csi'&&(links||[]).some(link=>
+        link.receiver===(row.receiver_id||row.receiver)&&
+        graphLinkTypes(link,receiver).includes('rssi'));
     const expected=match&&match.measurement==='csi'
       ?receiverSourceGraphLinkId(match,type)
       :match?`${match.receiver}|${normalizedGraphBssid(row.bssid)}|${type}`:'';
     const exactCurrentPath=!!match&&linkId===expected;
-    const sourceContextChanged=!!linkId&&
-      (match?.measurement==='csi'
+    const sourceContextChanged=!!linkId&&(
+      match?.measurement==='csi'
         ?metadataFresh&&!exactCurrentPath
-        :!match&&csiRouteAvailable);
+        :esp32RssiRouteAvailable
+          ?!match
+          :!match&&csiRouteAvailable);
+    const routeMissing=type==='rssi'&&currentRoutes!==null&&!currentRoute&&
+      !(receiver.type==='esp32_csi'&&match);
+    const disabledBssid=type==='rssi'&&
+      (disabledByReceiver[row.receiver_id]||[]).some(item=>
+        normalizedGraphBssid(item)===normalizedGraphBssid(row.bssid));
+    const routeDisabled=type==='rssi'&&currentRoute&&(
+      currentRoute.enabled===false||
+      currentRoute.configured_enabled===false||
+      currentRoute.bssid_enabled===false||
+      currentRoute.measurement_enabled===false||
+      currentRoute.emitter_enabled===false||
+      currentRoute.status==='disabled');
     const pathEnabled=!(match&&match.configured_enabled===false)&&
-      !(type==='rssi'&&receiver.type==='linux_wifi'&&
-        (disabledByReceiver[row.receiver_id]||[]).some(item=>
-          normalizedGraphBssid(item)===normalizedGraphBssid(row.bssid)));
+      !disabledBssid&&!routeDisabled;
     const common={
-      configured:!!match,pathEnabled,
+      configured:!!match&&(!routeMissing||receiver.type==='esp32_csi'),
+      pathEnabled,
       receiverEnabled:match?.receiver_enabled!==false&&receiver.enabled!==false,
-      inactiveHistorical:sourceContextChanged,
+      inactiveHistorical:sourceContextChanged||routeMissing,
     };
     if(type==='rssi'&&row.metric==='motion_score'){
       addGraphPoint(ensureGraphSeries(map,row,'motion_score',aps,common),row);
@@ -2222,9 +2370,28 @@ function receiverRuntimeStatus(receiver,snapshot){
     kinds.includes('stale')||kinds.includes('cached')?'stale':'unknown';
   return {label:parts.join(' · '),kind};
 }
+function seriesHasObservedPoint(series){
+  if(!Array.isArray(series?.points))return false;
+  const range=graphRange();
+  return series.points.some(point=>{
+    const ts=optionalGraphNumber(point.ts);
+    if(ts===null||ts<range.start||ts>range.end)return false;
+    if(series.type==='rssi'&&series.metric==='raw_rssi_dbm'){
+      return optionalGraphNumber(
+        point.mean_rssi_dbm??point.rssi_dbm??(
+          point.metric==='raw_rssi_dbm'?point.value:null))!==null;
+    }
+    if(series.type==='rssi'&&series.metric==='rssi'){
+      return optionalGraphNumber(
+        point.value??point.mean_rssi_dbm??point.rssi_dbm)!==null;
+    }
+    return optionalGraphNumber(point.value)!==null;
+  });
+}
 function seriesEligibleForPanel(series){
-  return graphShowInactivePaths||
-    (series.pathEnabled!==false&&!series.inactiveHistorical);
+  return seriesHasObservedPoint(series)&&(
+    graphShowInactivePaths||
+    (series.pathEnabled!==false&&!series.inactiveHistorical));
 }
 function graphSeriesForReceiver(receiverId,type,kind='physical'){
   return graphSeries.filter(series=>series.receiverId===receiverId&&
@@ -2450,11 +2617,19 @@ function drawReceiverSignalChart(canvas){
           ?optionalGraphNumber(point.mean_rssi_dbm??point.rssi_dbm)!==null
           :optionalGraphNumber(point.value)!==null;
       }));
+    const hasObservedSeries=graphSeries.some(series=>
+      series.receiverId===canvas.dataset.receiverId&&
+      series.type===type&&
+      (kind==='score'?series.metric==='motion_score':
+        type==='csi'?series.metric==='motion_score':
+        series.metric==='rssi'||series.metric==='raw_rssi_dbm')&&
+      seriesHasObservedPoint(series));
     const message=type==='rssi'&&kind!=='score'&&
       graphMode==='deviation'&&hasRaw
       ?'RSSI deviation unavailable · no baseline for this sample'
-      :selected.length?'No measurements in this time range'
-        :'No enabled or selected measurement paths for this receiver';
+      :hasObservedSeries
+        ?'No enabled or selected measurement paths for this receiver'
+        :'No measurements in this time range';
     const lines=message==='No measurements in this time range'
       ?['No measurements','in this time range']
       :message==='No enabled or selected measurement paths for this receiver'
@@ -4800,7 +4975,7 @@ function receiverMeasurementCapabilityState(receiver,d){
   if(supported)return reported.length===2?'supported':'partial';
   return reported.length===2?'unsupported':'unavailable';
 }
-function receiverMeasurementCapabilityMessage(state){
+function receiverMeasurementCapabilityMessage(state,receiver=null){
   const messages={
     api_incompatible:
       'Backend/API incompatibility: independent measurement capability fields are missing or invalid. Controls are unavailable until the matching RavenScope backend is running.',
@@ -4811,7 +4986,48 @@ function receiverMeasurementCapabilityMessage(state){
     unsupported:
       'This receiver reports no supported measurement technology.',
   };
+  if(state==='partial'&&receiver?.measurements){
+    const unsupported=['rssi','csi'].filter(measurement=>
+      receiver.measurements[measurement]?.supported===false);
+    const unavailable=['rssi','csi'].filter(measurement=>
+      !receiver.measurements[measurement]||
+      typeof receiver.measurements[measurement].supported!=='boolean');
+    const facts=[];
+    if(unsupported.length){
+      facts.push(`${unsupported.map(value=>value.toUpperCase()).join(' and ')} `+
+        `${unsupported.length===1?'is':'are'} explicitly unsupported.`);
+    }
+    if(unavailable.length){
+      facts.push(`${unavailable.map(value=>value.toUpperCase()).join(' and ')} `+
+        `${unavailable.length===1?'capability is':'capabilities are'} unavailable.`);
+    }
+    if(unsupported.length){
+      return `${facts.join(' ')} Only explicitly supported measurements are shown.`;
+    }
+    if(unavailable.length){
+      return `Capability information is incomplete. ${facts.join(' ')} `+
+        'Only explicitly supported measurements are shown.';
+    }
+  }
   return messages[state]||messages.unavailable;
+}
+function receiverCapabilityLabel(receiver,d){
+  const supported=receiverSupportedMeasurements(receiver);
+  const state=receiverMeasurementCapabilityState(receiver,d);
+  if(!supported.length){
+    return state==='unsupported'?'No supported measurement':
+      state==='api_incompatible'?'Backend/API incompatible':
+        'Capability unavailable';
+  }
+  const labels=supported.map(value=>value.toUpperCase());
+  ['rssi','csi'].forEach(measurement=>{
+    if(supported.includes(measurement))return;
+    const status=receiver.measurements?.[measurement];
+    labels.push(status?.supported===false
+      ?`${measurement.toUpperCase()} unsupported`
+      :`${measurement.toUpperCase()} capability unavailable`);
+  });
+  return labels.join(' · ');
 }
 function receiverFrameRssiMeasurement(receiverId,d){
   const receiver=(d.receivers||[]).find(row=>row.id===receiverId);
@@ -5125,7 +5341,9 @@ function updateReceiverMeasurementPanel(panel,receiver,d){
   const telemetry=receiverMeasurementTelemetry(receiver,measurement,d);
   const toggle=panel.querySelector('[data-measurement-toggle]');
   if(toggle){
-    toggle.checked=telemetry.configured;
+    if(typeof document==='undefined'||document.activeElement!==toggle){
+      toggle.checked=telemetry.configured;
+    }
     toggle.disabled=!d.control_enabled||!d.topology_config_editable||
       receiverMeasurementPending.has(receiver.id);
     const state=panel.querySelector('[data-measurement-toggle-state]');
@@ -5133,10 +5351,10 @@ function updateReceiverMeasurementPanel(panel,receiver,d){
       ?'Updating…':telemetry.configured?'Enabled':'Disabled';
   }
   const details={
-    availability:`${telemetry.configured?'Enabled':'Disabled'} · route `+
-      `${telemetry.routeAvailable?'available':'unavailable'} · `+
-      `${telemetry.transport} · ${telemetry.communication} · runtime `+
-      `${telemetry.runtimeAvailable?'available':'unavailable'}`,
+    availability:telemetry.configured?'Enabled':'Disabled',
+    communication:`${telemetry.communication} · ${telemetry.transport}`,
+    route:telemetry.routeAvailable?'Available':'Unavailable',
+    runtime:telemetry.runtimeAvailable?'Available':'Unavailable',
     freshness:telemetry.freshness,
     calibration:telemetry.calibration,
     detection:`${telemetry.eligible?'Eligible':'Not eligible'} · `+
@@ -5209,8 +5427,10 @@ function renderReceiverMeasurementPanel(receiver,measurement,d){
 
   const details=document.createElement('div');
   details.className='sensor-measurement-details';
-  appendReceiverMeasurementDetail(
-    details,'Configuration','',false,'availability');
+  appendReceiverMeasurementDetail(details,'Configured','',false,'availability');
+  appendReceiverMeasurementDetail(details,'Communication','',false,'communication');
+  appendReceiverMeasurementDetail(details,'Configured route','',false,'route');
+  appendReceiverMeasurementDetail(details,'Runtime availability','',false,'runtime');
   appendReceiverMeasurementDetail(
     details,'Freshness','',false,'freshness');
   appendReceiverMeasurementDetail(
@@ -5269,6 +5489,122 @@ function renderReceiverMeasurementPanel(receiver,measurement,d){
   updateReceiverMeasurementPanel(panel,receiver,d);
   return panel;
 }
+function receiverCardDisplayType(receiver){
+  if(receiver.type==='esp32_csi')return 'ESP32 CSI receiver';
+  if(receiver.type==='linux_wifi')return 'Linux Wi-Fi receiver';
+  return String(receiver.type||'Receiver')
+    .replaceAll('_',' ').replace(/\b\w/g,letter=>letter.toUpperCase());
+}
+function receiverCommunicationSummary(receiver,d){
+  const supported=receiverSupportedMeasurements(receiver);
+  if(!supported.length){
+    const state=receiverMeasurementCapabilityState(receiver,d);
+    return state==='unsupported'?'No supported measurement technology':
+      state==='api_incompatible'?'Backend/API incompatible':
+        'Communication status unavailable';
+  }
+  return supported.map(measurement=>{
+    const status=receiverMeasurementTelemetry(receiver,measurement,d);
+    return `${measurement.toUpperCase()}: ${status.communication} · ${status.transport}`;
+  }).join(' · ');
+}
+function receiverMetadataAvailabilitySummary(receiver){
+  if(receiver.type!=='esp32_csi')return 'Not applicable to Linux Wi-Fi capture';
+  const metadata=receiver.metadata;
+  if(!metadata)return 'Unavailable · no runtime metadata received';
+  const status=metadata.metadata_freshness||metadata.status||'unavailable';
+  const age=optionalGraphNumber(metadata.age_seconds);
+  return `Metadata ${String(status).replaceAll('_',' ')}`+
+    (age===null?'':` · ${age.toFixed(1)}s old`);
+}
+function receiverEmitterSummary(receiver,links,d){
+  const rssiConfigured=links.some(link=>link.measurement==='rssi');
+  const csiConfigured=links.some(link=>link.measurement==='csi');
+  const rssiItems=configuredBssidInventory(d).filter(item=>
+    item.routes.some(route=>
+      route.policy.receiver===receiver.id&&
+      route.policy.measurement==='rssi'));
+  const parts=[];
+  if(rssiConfigured){
+    if(rssiItems.length){
+      const visible=rssiItems.slice(0,4).map(item=>
+        `${item.label} · ${item.bssid}`);
+      if(rssiItems.length>visible.length){
+        visible.push(`+${rssiItems.length-visible.length} more`);
+      }
+      parts.push(`RSSI · ${rssiItems.length} configured BSSID`+
+        `${rssiItems.length===1?'':'s'}: ${visible.join('; ')}`);
+    }else{
+      parts.push('RSSI · no configured BSSID routes');
+    }
+  }else if(receiverSupportedMeasurements(receiver).includes('rssi')){
+    parts.push('RSSI · no sensing link configured');
+  }
+  if(csiConfigured){
+    parts.push('CSI · receiver-level; not attributed to an emitter');
+  }else if(receiverSupportedMeasurements(receiver).includes('csi')){
+    parts.push('CSI · no sensing link configured');
+  }
+  return parts.join(' · ')||'No configured monitored emitters or sensing links';
+}
+function updateSensorCardDetails(card,receiver,links,d){
+  const supported=receiverSupportedMeasurements(receiver);
+  const receiverEnabled=receiver.enabled!==false;
+  const toggle=card.querySelector('.sensor-primary-toggle input');
+  if(toggle){
+    if(typeof document==='undefined'||document.activeElement!==toggle){
+      toggle.checked=receiverEnabled;
+    }
+    toggle.disabled=!d.control_enabled||!d.topology_config_editable||
+      receiverPending.has(receiver.id);
+    toggle.setAttribute('aria-label',
+      `${receiverEnabled?'Disable':'Enable'} receiver ${receiver.name||receiver.id}`);
+    const toggleText=toggle.parentElement.querySelector('span');
+    if(toggleText)toggleText.textContent=receiverPending.has(receiver.id)
+      ?'Updating…':receiverEnabled?'Enabled':'Disabled';
+  }
+  const technology=card.querySelector('.sensor-summary-technology');
+  if(technology)technology.textContent=receiverCapabilityLabel(receiver,d);
+  const type=card.querySelector('[data-card-type]');
+  if(type)type.textContent=receiverCardDisplayType(receiver);
+  const details={
+    location:receiver.location||'Not set',
+    communication:receiverCommunicationSummary(receiver,d),
+    metadata:receiverMetadataAvailabilitySummary(receiver),
+    emitters:receiverEmitterSummary(receiver,links,d),
+    sensingLinks:links.length
+      ?`${links.filter(link=>
+        (link.configured_enabled??link.enabled)!==false).length}/${links.length} configured on`
+      :'None configured'
+  };
+  card.querySelectorAll('[data-card-detail]').forEach(item=>{
+    const key=item.dataset.cardDetail;
+    if(Object.prototype.hasOwnProperty.call(details,key)){
+      const value=item.querySelector('span');
+      if(value)value.textContent=details[key];
+    }
+  });
+  const technical=card.querySelector('[data-card-technical]');
+  if(technical){
+    const identity=receiver.type==='esp32_csi'
+      ?`Node ${receiver.node_id??'—'} · runtime identity `+
+        `${receiver.identity_status||receiver.identity?.status||'unavailable'}`
+      :`Interface ${receiver.interface||'—'}`;
+    const identityNode=technical.querySelector('[data-card-identity]');
+    if(identityNode)identityNode.textContent=`ID ${receiver.id} · ${identity}`;
+    const metadataNode=technical.querySelector('[data-card-metadata]');
+    if(metadataNode)metadataNode.textContent=receiver.type==='esp32_csi'
+      ?receiverMetadataSummary(receiver)
+      :'Metadata status is not reported for Linux Wi-Fi capture.';
+    const linkNode=technical.querySelector('[data-card-link-summary]');
+    if(linkNode)linkNode.textContent=links.length
+      ?links.map(link=>
+        `${link.measurement.toUpperCase()} · `+
+        `${(link.configured_enabled??link.enabled)===false?'configured off':'configured on'} · `+
+        `${link.enabled?'effective':'inactive'}`).join(' · ')
+      :'No sensing links configured.';
+  }
+}
 function updateSensorCardTelemetry(sensorCards,receivers,links,d){
   const receiverById=new Map(receivers.map(receiver=>[receiver.id,receiver]));
   for(const card of sensorCards.querySelectorAll('.sensor-summary-card')){
@@ -5276,46 +5612,13 @@ function updateSensorCardTelemetry(sensorCards,receivers,links,d){
     if(!receiver)continue;
     syncReceiverMeasurementPanels(card,receiver,d);
     const receiverLinks=links.filter(link=>link.receiver===receiver.id);
-    const single=receiverLinks.length===1?receiverLinks[0]:null;
-    const enabled=single
-      ?receiver.enabled!==false&&
-        (single.configured_enabled??single.enabled)!==false
-      :receiver.enabled!==false;
-    const toggle=card.querySelector('.sensor-primary-toggle input');
-    if(toggle){
-      toggle.checked=enabled;
-      toggle.disabled=!d.control_enabled||!d.topology_config_editable||
-        !receiverLinks.length||receiverPending.has(receiver.id);
-      toggle.setAttribute('aria-label',
-        `${enabled?'Disable':'Enable'} receiver ${receiver.name||receiver.id}`);
-      const toggleText=toggle.parentElement.querySelector('span');
-      if(toggleText)toggleText.textContent=receiverPending.has(receiver.id)
-        ?'Updating…':enabled?'Enabled':'Disabled';
-    }
-    const technology=card.querySelector('.sensor-summary-technology');
-    if(technology){
-      const supported=receiverSupportedMeasurements(receiver);
-      technology.textContent=supported.length
-        ?supported.map(value=>value.toUpperCase()).join(' · ')
-        :receiverMeasurementCapabilityState(receiver,d)==='unsupported'
-          ?'No supported measurement'
-          :receiverMeasurementCapabilityState(receiver,d)==='api_incompatible'
-            ?'Backend/API incompatible'
-            :'Capability unavailable';
-    }
+    updateSensorCardDetails(card,receiver,receiverLinks,d);
     card.querySelectorAll('.sensor-measurement-panel').forEach(panel=>{
       if(receiverSupportedMeasurements(receiver).includes(
           panel.dataset.measurement)){
         updateReceiverMeasurementPanel(panel,receiver,d);
       }
     });
-    const sensingLinksText=card.querySelector('[data-card-sensing-links]');
-    if(sensingLinksText){
-      sensingLinksText.textContent=receiverLinks.length
-        ?`${receiverLinks.filter(link=>
-          (link.configured_enabled??link.enabled)!==false).length}/${receiverLinks.length} configured on`
-        :'None configured';
-    }
     const channelText=card.querySelector('[data-card-operating-channel]');
     if(channelText){
       const node=(d.sensor_health?.csi?.receiver_health||[]).find(row=>
@@ -5341,7 +5644,7 @@ function syncReceiverMeasurementPanels(card,receiver,d){
     const capabilityNote=note||document.createElement('div');
     capabilityNote.className='sensor-measurement-note blocked';
     capabilityNote.dataset.measurementCapabilityNote='true';
-    capabilityNote.textContent=receiverMeasurementCapabilityMessage(state);
+    capabilityNote.textContent=receiverMeasurementCapabilityMessage(state,receiver);
     if(!note)list.appendChild(capabilityNote);
     return;
   }
@@ -5361,7 +5664,8 @@ function syncReceiverMeasurementPanels(card,receiver,d){
     const partialNote=document.createElement('div');
     partialNote.className='sensor-measurement-note blocked';
     partialNote.dataset.measurementCapabilityNote='true';
-    partialNote.textContent=receiverMeasurementCapabilityMessage('partial');
+    partialNote.textContent=receiverMeasurementCapabilityMessage(
+      'partial',receiver);
     list.appendChild(partialNote);
   }
 }
@@ -5375,17 +5679,13 @@ function renderSensorCard(receiver,links,d,authorizedCount){
   const name=document.createElement('div');
   name.className='sensor-summary-name';
   name.textContent=receiver.name||receiver.id;
+  const type=document.createElement('span');
+  type.className='sensor-summary-type';
+  type.dataset.cardType='true';
+  type.textContent=receiverCardDisplayType(receiver);
   const technology=document.createElement('span');
   technology.className='sensor-summary-technology';
-  const technologies=receiverSupportedMeasurements(receiver);
-  technology.textContent=technologies.length
-    ?technologies.map(value=>value.toUpperCase()).join(' · ')
-    :receiverMeasurementCapabilityState(receiver,d)==='unsupported'
-      ?'No supported measurement'
-      :receiverMeasurementCapabilityState(receiver,d)==='api_incompatible'
-        ?'Backend/API incompatible'
-        :'Capability unavailable';
-  nameBlock.append(name,technology);
+  nameBlock.append(name,type,technology);
 
   const enabled=receiver.enabled!==false;
   const toggleLabel=document.createElement('label');
@@ -5406,44 +5706,57 @@ function renderSensorCard(receiver,links,d,authorizedCount){
   head.append(nameBlock,toggleLabel);
   card.appendChild(head);
 
+  const info=document.createElement('div');
+  info.className='sensor-summary-details';
+  const addDetail=(label,key,wide=false)=>{
+    const item=document.createElement('div');
+    item.className=`sensor-summary-detail${wide?' wide':''}`;
+    item.dataset.cardDetail=key;
+    const title=document.createElement('strong');
+    title.textContent=label;
+    const value=document.createElement('span');
+    item.append(title,value);
+    info.appendChild(item);
+  };
+  addDetail('Configured location','location');
+  addDetail('Communication','communication');
+  addDetail('Metadata availability','metadata');
+  addDetail('Monitored emitters / BSSIDs','emitters',true);
+  addDetail('Sensing links','sensingLinks');
+  card.appendChild(info);
+
   const measurementList=document.createElement('div');
   measurementList.className='sensor-measurement-list';
   card.appendChild(measurementList);
   syncReceiverMeasurementPanels(card,receiver,d);
 
-  const info=document.createElement('div');
-  info.className='sensor-summary-details';
-  const details=[
-    ['Location',receiver.location||'Not set'],
-    [receiver.type==='esp32_csi'?'Node ID':'Interface',
-      receiver.type==='esp32_csi'
-        ?String(receiver.node_id??'—')
-        :String(receiver.interface||'—')],
-    ['Authorized emitters',`${authorizedCount} BSSID${authorizedCount===1?'':'s'}`],
-    ['Sensing links',links.length
-      ?`${links.filter(link=>
-        (link.configured_enabled??link.enabled)!==false).length}/${links.length} configured on`
-      :'None configured']
-  ];
-  if(receiver.type==='esp32_csi'&&technologies.includes('csi')){
-    const node=(d.sensor_health?.csi?.receiver_health||[]).find(row=>
-      row.receiver_id===receiver.id||
-      (receiver.node_id!=null&&Number(row.node_id)===Number(receiver.node_id)));
-    details.push(['Operating channel',
-      frequencyDescription(node?.frequency_mhz)]);
-  }
-  details.forEach(([label,value],index)=>{
-    const item=document.createElement('div');
-    item.className='sensor-summary-detail';
-    const title=document.createElement('strong');title.textContent=label;
-    const content=document.createElement('span');content.textContent=value;
-    if(index===3)content.dataset.cardSensingLinks='true';
-    if(label==='Operating channel'){
-      content.dataset.cardOperatingChannel='true';
-    }
-    item.append(title,content);info.appendChild(item);
+  const technical=document.createElement('details');
+  technical.className='sensor-card-technical';
+  const technicalSummary=document.createElement('summary');
+  technicalSummary.textContent='Technical details';
+  const technicalBody=document.createElement('div');
+  technicalBody.className='sensor-card-technical-body';
+  technicalBody.dataset.cardTechnical='true';
+  [
+    ['identity','data-card-identity'],
+    ['metadata','data-card-metadata'],
+    ['links','data-card-link-summary'],
+    ['channel','data-card-operating-channel'],
+  ].forEach(([label,attribute])=>{
+    const row=document.createElement('div');
+    row.className='sensor-card-summary-note';
+    row.setAttribute(attribute,'true');
+    technicalBody.appendChild(row);
   });
-  card.appendChild(info);
+  const detailNote=document.createElement('div');
+  detailNote.className='sensor-card-summary-note';
+  detailNote.textContent=
+    'Per-BSSID preferences and CSI on-channel candidates are listed under Receiver technical configuration. '+
+    'Sensing-link controls are in the Radio links view.';
+  technicalBody.appendChild(detailNote);
+  technical.append(technicalSummary,technicalBody);
+  card.appendChild(technical);
+  updateSensorCardDetails(card,receiver,links,d);
   return card;
 }
 function receiverMetadataSummary(receiver){
@@ -5808,6 +6121,19 @@ function renderRadioMethods(d){
   const list=$('#radio-method-list');
   const receiverList=$('#receiver-list');
   const calibrationList=$('#sensor-calibration-paths');
+  if(list.addEventListener&&list.dataset.focusRefreshBound!=='true'){
+    list.addEventListener('focusout',()=>{
+      requestAnimationFrame(()=>{
+        if(!list.contains(document.activeElement)&&lastSnap){
+          list.dataset.structureKey='';
+          sensingLinksRenderKey='';
+          renderRadioMethods(lastSnap);
+        }
+      });
+    });
+    list.dataset.focusRefreshBound='true';
+  }
+  const preserveMethodList=list.contains(document.activeElement);
   const methodListKey=JSON.stringify({
     links:links.map(link=>[
       link.id,link.receiver,link.measurement,link.configured_enabled,
@@ -5823,7 +6149,6 @@ function renderRadioMethods(d){
     row.receiver_id,row.bssid,row.signal_type,row.ts,row.connected,
     row.freshness,row.calibrated
   ]);
-  const preserveSensorCards=sensorCards.contains(document.activeElement);
   const renderKey=JSON.stringify({
     editable:!!d.topology_config_editable,
     links,receivers,bssids:bssids.map(item=>[
@@ -5856,18 +6181,19 @@ function renderRadioMethods(d){
   });
   if(renderKey===sensingLinksRenderKey)return;
   sensingLinksRenderKey=renderKey;
-  if(!preserveSensorCards)sensorCards.innerHTML='';
   $('#radio-method-error').textContent=
     sensingLinkError||receiverError||accessPointError||bssidToggleError||
     Object.values(d.configuration_errors||{})
       .map(item=>item?.message).filter(Boolean).join(' · ');
   if(!d.topology_config_editable){
-    if(!preserveSensorCards){
+    if(!sensorCards.querySelector('.sensor-summary-card')){
       sensorCards.innerHTML='<div class="activity-empty">Start RavenScope with --config PATH to view configured receivers.</div>';
     }
     if(rebuildMethodList){
-      list.dataset.structureKey=methodListKey;
-      list.innerHTML='<div class="activity-empty">Sensing-link controls need a topology configuration.</div>';
+      if(!preserveMethodList){
+        list.dataset.structureKey=methodListKey;
+        list.innerHTML='<div class="activity-empty">Sensing-link controls need a topology configuration.</div>';
+      }
     }
     receiverList.dataset.structureKey='';
     receiverList.innerHTML='<div class="activity-empty">Receiver details need a topology configuration.</div>';
@@ -5875,22 +6201,24 @@ function renderRadioMethods(d){
     return;
   }
   if(!receivers.length){
-    if(!preserveSensorCards){
-      sensorCards.innerHTML=
-        '<div class="activity-empty">No receivers are configured.</div>';
-    }
+    sensorCards.innerHTML=
+      '<div class="activity-empty">No receivers are configured.</div>';
   }else{
-    if(preserveSensorCards){
-      updateSensorCardTelemetry(
-        sensorCards,visibleReceivers,allLinks,d);
-    }else{
-      visibleReceivers.forEach(receiver=>{
-        const receiverLinks=allLinks.filter(
-          link=>link.receiver===receiver.id);
-        sensorCards.appendChild(renderSensorCard(
-          receiver,receiverLinks,d,authorizedCount));
-      });
-    }
+    const empty=sensorCards.querySelector('.activity-empty');
+    if(empty)empty.remove();
+    const existing=new Map([...sensorCards.querySelectorAll(
+      '.sensor-summary-card')].map(card=>[card.dataset.receiverId,card]));
+    visibleReceivers.forEach(receiver=>{
+      const receiverLinks=allLinks.filter(link=>link.receiver===receiver.id);
+      let card=existing.get(receiver.id);
+      if(!card){
+        card=renderSensorCard(receiver,receiverLinks,d,authorizedCount);
+        sensorCards.appendChild(card);
+      }
+      existing.delete(receiver.id);
+    });
+    existing.forEach(card=>card.remove());
+    updateSensorCardTelemetry(sensorCards,visibleReceivers,allLinks,d);
   }
   const detailsKey=receiverDetailsStructureKey(receivers,allLinks,d);
   if(receiverList.dataset.structureKey!==detailsKey){
@@ -5902,14 +6230,17 @@ function renderRadioMethods(d){
   updateSensingLinkDetailLines(list,links,authorizedCount);
   if(!links.length){
     if(rebuildMethodList){
-      list.dataset.structureKey=methodListKey;
-      list.innerHTML=technologies.length
-        ?'<div class="activity-empty">No sensing links are configured for the selected technology.</div>'
-        :'<div class="activity-empty">No active technology; no sensing paths are shown.</div>';
+      if(!preserveMethodList){
+        list.dataset.structureKey=methodListKey;
+        list.innerHTML=technologies.length
+          ?'<div class="activity-empty">No sensing links are configured for the selected technology.</div>'
+          :'<div class="activity-empty">No active technology; no sensing paths are shown.</div>';
+      }
     }
     return;
   }
   if(!rebuildMethodList)return;
+  if(preserveMethodList)return;
   list.dataset.structureKey=methodListKey;
   list.innerHTML='';
   links.forEach(link=>{
@@ -6545,6 +6876,19 @@ function renderBssidStatuses(d){
       technologies.includes(route.policy.measurement))
   }));
   const panel=$('#links');
+  if(panel.addEventListener&&panel.dataset.focusRefreshBound!=='true'){
+    panel.addEventListener('focusout',()=>{
+      requestAnimationFrame(()=>{
+        if(!panel.contains(document.activeElement)&&lastSnap){
+          renderBssidStatuses(lastSnap);
+        }
+      });
+    });
+    panel.dataset.focusRefreshBound='true';
+  }
+  if(typeof document!=='undefined'&&panel.contains(document.activeElement)){
+    return;
+  }
   const routedInventory=inventory.filter(item=>item.routes.length);
   const summary=routedInventory.length
     ?`${routedInventory.length} configured BSSID routes · `+

@@ -28,9 +28,9 @@ requirements.
 | 2b.2a | Dynamic receiver identity and routing | Complete — incorporated into Phase 2B |
 | 2b.2b | Receiver capability and policy controls | Deferred — separate work, not required for Phase 2B completion |
 | 2b.2c | Fusion, fallback, and confirmation | Deferred — separate work, not required for Phase 2B completion |
-| 3 | Radar and independent receiver/emitter status | Phase 3.1 and Phase 3.2.1 complete and accepted; Phases 3.2.2–3.4 not started |
+| 3 | Radar and independent receiver/emitter status | Phases 3.1, 3.2.1, and 3.2.2 complete and accepted; Phases 3.2.3–3.4 not started |
 | 3.1 | Unified receiver, emitter and radio-link status | Complete — accepted after user manual validation and deployment evidence |
-| 3.2 | Receiver and emitter page reorganization | Phase 3.2.1 accepted and closed; Phases 3.2.2–3.2.6 not started |
+| 3.2 | Receiver and emitter page reorganization | Phases 3.2.1 and 3.2.2 accepted; Phases 3.2.3–3.2.6 not started |
 | 3.3 | Multi-receiver radar | Roadmap only; not started |
 | 3.4 | Integrated multi-receiver validation | Roadmap only; not started |
 | 4 | Overview and motion cool-off presentation | Not started |
@@ -1682,8 +1682,10 @@ inducing device outages is outside this deployment-free check.
 ### Phase 3.2 — Receiver and emitter page reorganization
 
 **Status:** Phase 3.2.1 (independent receiver and AP administration) was
-implemented, deployed, visually accepted, and closed on 2026-12-30. Phases
-3.2.2–3.2.6 remain unstarted and require separate approval. See the
+implemented, deployed, visually accepted, and closed on 2026-12-30. Phase 3.2.2
+(navigation and common receiver cards) was implemented, controlled-local
+verified, and user-accepted on 2026-12-30. Phases 3.2.3–3.2.6 remain unstarted
+and require separate approval. See the
 [accepted design and validation record](phase-3.2-receivers-emitters-design.md).
 
 #### Phase 3.2.1 — Independent receiver and AP administration
@@ -1708,6 +1710,52 @@ physical broad radio scan was performed. CSI remains receiver-level when frames
 do not identify an emitter; route readiness is not a claim of final-score
 participation. Private screenshots, backups, exports, runtime databases, and
 raw live measurements are not included in this publication snapshot.
+
+#### Phase 3.2.2 — Navigation and common receiver cards
+
+**Accepted scope:** Frontend navigation among Receivers, Emitters, and Radio
+links, plus common Linux Wi-Fi and ESP32 receiver cards. Existing administration
+and preference controls continue to use their established APIs; no backend,
+signal-processing, calibration, history, firmware, or live-setting change is
+part of this phase.
+
+- Receivers is the default local view, and the selected view persists across
+  refreshes. Disabled and zero-link receivers remain visible.
+- Receiver administration and RSSI/CSI preferences remain distinct. Status
+  presentation keeps communication, measurement freshness, calibration, and
+  detection eligibility separate.
+- Telemetry refresh preserves card identity/order, open technical details,
+  active control drafts, and keyboard focus.
+- Flat ESP32 RSSI score presentation and a possible duplicate historical graph
+  series remain separate follow-ups; Phase 3.2.2 changes neither calculations
+  nor historical identities.
+
+**Validation and acceptance:** Python tests (276 passed, plus 52 subtests),
+JavaScript tests (77 passed), `python -m compileall -q ravenscope`, and
+`git diff --check` passed. Desktop/mobile Firefox checks covered navigation,
+refresh persistence, and focus/details retention. A controlled local
+verification confirmed the accepted frontend was already being served, so no
+file replacement or server restart was needed. The user accepted the visible
+receiver presentation and responsive behavior. No live settings or topology
+were changed.
+
+**Evidence boundary:** private runtime records, configuration snapshots,
+databases, screenshots, exports, device/network identifiers, and local evidence
+paths are excluded from this publication.
+
+**Accepted pre-merge correction:** Review found that RSSI graph construction
+seeded measurement-series entries from configured AP inventory, so routes with
+no observations appeared in the normal legend. `buildGraphSeries()` now leaves
+RSSI inventory in path/status details and the legend requires an actual
+in-range measurement. ESP32 RSSI history is matched to the fresh effective
+source and radio context; receiver-level and inactive historical identities
+remain distinct. Regression coverage includes no-sample routes, disabled and
+inactive history, source/context mismatch, receiver-level history, range
+filtering, and real zero-valued scores. The correction is commit `29b4d92` in
+[PR #7](https://github.com/itdove/raven-scope/pull/7). Its GitHub PR state and
+merge commit are the canonical merge-status record. Focused graph tests passed
+35/35; the complete JavaScript suite passed 82/82; Python passed 276 tests and
+52 subtests; `compileall` and `git diff --check` passed.
 
 ### Phase 3.3 — Multi-receiver radar
 
