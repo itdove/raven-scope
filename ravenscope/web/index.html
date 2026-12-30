@@ -220,13 +220,13 @@ body{
 .radio-method-ident{min-width:0;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .radio-method-ident small{display:block;color:var(--faint);font:10px var(--mono)}
 .route-status{font:9px var(--mono);text-transform:uppercase;white-space:nowrap}
-.route-status.live{color:var(--teal)}
+.route-status.live,.route-status.fresh{color:var(--teal)}
+.route-status.partial{color:var(--amber)}
 .route-status.calibrating{color:var(--amber)}
 .route-status.cached,.route-status.recent{color:var(--dim)}
 .route-status.stale{color:var(--crit)}
 .route-status.unavailable{color:var(--faint)}
-.route-status.not-reachable{color:var(--crit)}
-.route-status.not-seen,.route-status.disabled{color:var(--faint)}
+.route-status.not-seen,.route-status.no-sample,.route-status.disabled{color:var(--faint)}
 .radio-method-controls{display:flex;align-items:center;gap:6px}
 .radio-method-controls select,.radio-method-controls input,.radio-method-controls button{
   min-height:36px;border:1px solid var(--stroke-hi);border-radius:8px;background:#101622;
@@ -718,16 +718,16 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
   border-radius:9px;background:rgba(255,255,255,.025)}
 .scope-bssid-chip .scope-dot{width:6px;height:6px;border-radius:50%;background:var(--faint)}
 .scope-bssid-chip.live .scope-dot{background:var(--teal);box-shadow:0 0 7px rgba(47,227,207,.5)}
+.scope-bssid-chip.partial .scope-dot{background:var(--amber)}
 .scope-bssid-chip.calibrating .scope-dot{background:var(--amber)}
 .scope-bssid-chip.recent .scope-dot{background:var(--dim)}
-.scope-bssid-chip.not-reachable .scope-dot{background:var(--crit)}
 .scope-bssid-chip .scope-ap{font-size:9px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scope-bssid-chip .scope-label{font-size:9px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scope-bssid-chip .scope-state{font:8px var(--mono);color:var(--faint);white-space:nowrap}
 .scope-bssid-chip.live .scope-state{color:var(--teal)}
+.scope-bssid-chip.partial .scope-state{color:var(--amber)}
 .scope-bssid-chip.calibrating .scope-state{color:var(--amber)}
 .scope-bssid-chip.recent .scope-state{color:var(--dim)}
-.scope-bssid-chip.not-reachable .scope-state{color:var(--crit)}
 .scope-bssid-chip small{grid-column:2/4;font:8px var(--mono);color:var(--dim);overflow-wrap:anywhere}
 
 /* ---------- illuminators (AP list) ---------- */
@@ -747,6 +747,8 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
 .bssid-detail{grid-column:1;color:var(--faint);font-size:9px;line-height:1.4;overflow-wrap:anywhere}
 .bssid-actions{grid-column:2;grid-row:1;display:grid;justify-items:end;gap:5px}
 .bssid-row .route-status{grid-column:auto;grid-row:auto}
+.receiver-tech-statuses{max-width:100%}
+.receiver-tech-statuses .route-status{white-space:normal;text-align:right;line-height:1.35}
 .bssid-metrics{grid-column:1/-1;display:grid;gap:5px;min-width:0}
 .bssid-energy{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(40px,1fr) auto;
   align-items:center;gap:8px;color:var(--faint);font:9px var(--mono)}
@@ -2180,32 +2182,35 @@ function receiverTypeLabel(receiver){
 }
 function receiverRuntimeStatus(receiver,snapshot){
   if(receiver.enabled===false)return {label:'Disabled',kind:'disabled'};
-  const id=receiver.id;
-  const measurements=(snapshot?.sensing_measurements||[])
-    .filter(row=>row.receiver_id===id);
-  const health=[];
-  ['rssi','csi'].forEach(type=>
-    (snapshot?.sensor_health?.[type]?.receiver_health||[])
-      .filter(row=>row.receiver_id===id||
-        (receiver.node_id!=null&&Number(row.node_id)===Number(receiver.node_id)))
-      .forEach(row=>health.push(row)));
-  const all=[...measurements,...health];
-  if(all.some(row=>row.connected!==false&&
-      (row.fresh===true||row.freshness==='fresh')))
-    return {label:'Connected · fresh',kind:'live'};
-  if(all.some(row=>row.connected!==false&&
-      (row.freshness==='cached'||row.freshness==='recent')))
-    return {label:'Connected · cached',kind:'stale'};
-  if(all.some(row=>row.connected===false))
-    return {label:'Disconnected',kind:'disconnected'};
-  if(all.some(row=>row.freshness==='stale'))
-    return {label:'Connected · stale',kind:'stale'};
-  const metadata=receiver.metadata||{};
-  if(metadata.status==='stale'||metadata.metadata_freshness==='stale')
-    return {label:'Metadata stale',kind:'stale'};
-  if(metadata.status==='unavailable'||metadata.status==='error')
-    return {label:'Not reachable',kind:'disconnected'};
-  return {label:'Configured · awaiting sample',kind:'disconnected'};
+  const parts=['Enabled'];
+  const kinds=[];
+  ['rssi','csi'].forEach(type=>{
+    const status=receiver.measurements?.[type];
+    if(!status?.supported)return;
+    if(status.configured_enabled!==true){
+      parts.push(`${type.toUpperCase()} disabled`);
+      return;
+    }
+    const freshness={
+      fresh:'fresh',cached:'cached',stale:'stale',unavailable:'unknown',
+    }[status.freshness]||'unknown';
+    const calibration=status.calibration_status==='calibrating'
+      ?' · calibrating':'';
+    parts.push(`${type.toUpperCase()} ${freshness}${calibration}`);
+    kinds.push(freshness);
+  });
+  if(receiver.type==='esp32_csi'){
+    const metadata=receiver.metadata||{};
+    const freshness=metadata.metadata_freshness||metadata.status;
+    const label={
+      fresh:'fresh',stale:'stale',cached:'cached',unavailable:'unknown',
+      error:'unknown',unconfigured:'not configured',
+    }[freshness]||'unknown';
+    parts.push(`Metadata ${label}`);
+  }
+  const kind=kinds.includes('fresh')?'live':
+    kinds.includes('stale')||kinds.includes('cached')?'stale':'unknown';
+  return {label:parts.join(' · '),kind};
 }
 function seriesEligibleForPanel(series){
   return graphShowInactivePaths||
@@ -2720,67 +2725,55 @@ function updateReceiverSeriesSelection(){
   });
 }
 function receiverPathEntries(record,snapshot){
-  const inventory=configuredBssidInventory(snapshot||{}),entries=[];
+  const entries=[];
   const receiver=record.model.receiver;
-  record.model.links.forEach(link=>{
-    if(link.measurement==='rssi'){
-      inventory.forEach(item=>item.routes
-        .filter(route=>route.policy.receiver===record.id)
-        .forEach(route=>{
-          const enabled=route.policy.configured_enabled!==false&&
-            route.policy.enabled!==false&&route.enabled!==false;
-          entries.push({
-            key:`${record.id}|${item.bssid}|rssi`,
-            label:`${item.ap.name}${item.ap.location?` · ${item.ap.location}`:''} · ${item.bssid} · RSSI`,
-            detail:`Source: Linux Wi-Fi scan · freshness ${route.status} · `+
-              `age ${Number.isFinite(route.age)?`${route.age.toFixed(1)} s`:'—'} · `+
-              `calibration ${route.measurement?.calibrated?'ready':'not reported'}`,
-            status:enabled?route.status:'disabled',enabled,
-          });
-        }));
-      return;
-    }
-    graphLinkTypes(link,receiver).forEach(type=>{
-      const sourceBssid=currentGraphSourceBssid(link);
-      const expected=sourceBssid||null;
-      const measurement=(snapshot?.sensing_measurements||[]).find(row=>
-        row.receiver_id===record.id&&row.signal_type===type&&
-        (expected===null?row.bssid==null:
-          normalizedGraphBssid(row.bssid)===expected));
-      const health=(snapshot?.sensor_health?.[type]?.receiver_health||[])
-        .find(row=>row.receiver_id===record.id||
-          (receiver.node_id!=null&&Number(row.node_id)===Number(receiver.node_id)));
-      const calibrated=measurement?.calibrated===true||
-        (snapshot?.calibration_paths||[]).some(path=>
-          path.receiver_id===record.id&&path.measurement===type&&
-          (expected===null?path.bssid==null:
-            normalizedGraphBssid(path.bssid)===expected)&&path.calibrated);
-      const enabled=link.configured_enabled!==false&&
-        link.receiver_enabled!==false&&receiver.enabled!==false;
-      const fresh=measurement?.connected!==false&&
-        (measurement?.fresh===true||measurement?.freshness==='fresh');
-      const status=!enabled?'disabled':fresh?calibrated?'live':'calibrating'
-        :measurement?.connected===false||health?.connected===false
-          ?'not-reachable'
-          :measurement?.freshness==='stale'||health?.freshness==='stale'?'stale'
-          :measurement||health?.connected?'cached':'unavailable';
-      const source=sourceBssid
-        ?(link.monitored_source?.ap_name||'Effective monitored source')
-        :'Receiver-level · source unknown';
+  const statusLabels={
+    fresh:'Fresh',stale:'Stale',cached:'Cached',unavailable:'Unavailable',
+    no_sample:'No sample observed',disabled:'Disabled',
+  };
+  const transportLabels={
+    linux_wifi_capture:'Linux Wi-Fi capture',esp32_udp:'ESP32 UDP',
+    not_applicable:'Not applicable',
+  };
+  (snapshot?.sensing_routes||[])
+    .filter(route=>route.receiver_id===record.id)
+    .forEach(route=>{
+      const type=String(route.measurement||'').toUpperCase();
+      const bssid=normalizedGraphBssid(route.bssid);
+      const ap=route.access_point_name||'Configured source';
+      const source=route.source_scope==='receiver'
+        ?`Receiver-level${route.effective_source_bssid
+          ?` · effective source ${route.effective_source_bssid}`:''}`
+        :route.source_scope==='effective_monitored_source'
+          ?`${ap} · effective monitored source`
+          :`${ap}${bssid?` · ${bssid}`:''}`;
+      const status=route.status==='no_sample'?'not-seen':
+        route.status||'unavailable';
+      const age=route.sample_age==null?NaN:Number(route.sample_age);
+      const calibration=route.calibration_status||'not reported';
+      const participation=route.contributing
+        ?'fresh calibrated input · active update; final score inclusion unreported'
+        :route.eligible_for_detection
+          ?`eligible · ${route.not_contributing_reason
+            ?String(route.not_contributing_reason).replaceAll('_',' ')
+            :'no current input participation reported'}`
+          :'not eligible for detection';
+      const attribution=route.attribution_level==='effective_monitored_source'
+        ?'effective-source context; not per-frame identity'
+        :route.attribution_level==='receiver'
+          ?'receiver-level attribution':'BSSID-level attribution';
       entries.push({
-        key:`${record.id}|${link.id}|${type}|${sourceBssid||'receiver-level'}`,
-        label:`${source}${link.monitored_source?.ap_location
-          ?` · ${link.monitored_source.ap_location}`:''} · ${type.toUpperCase()}`,
-        detail:`Node ${link.node_id??receiver.node_id??'—'} · `+
-          `channel ${link.radio_channel??'unknown'} · attribution ${sourceBssid
-            ?'effective_filter_mac; not per-frame'
-            :'receiver-level; ADR-018 has no per-frame source MAC'} · `+
-          `metadata ${link.metadata_freshness||link.metadata_status||'unavailable'} · `+
-          `calibration ${calibrated?'ready':'insufficient / unavailable'}`,
-        status,enabled,
+        key:`${record.id}|${route.link_id}|${route.measurement}|${bssid||'receiver-level'}`,
+        label:`${source} · ${type}`,
+        detail:`${receiver.name||record.id} · ${type} · `+
+          `${statusLabels[route.status]||route.status} · `+
+          `${transportLabels[route.transport]||'Transport unknown'} · `+
+          `age ${Number.isFinite(age)?`${age.toFixed(1)} s`:'—'} · `+
+          `calibration ${String(calibration).replaceAll('_',' ')} · `+
+          `${attribution} · ${participation}`,
+        status,enabled:route.enabled===true,
       });
     });
-  });
   if(graphShowInactivePaths){
     const known=new Set(entries.map(item=>item.key));
     record.model.series.filter(item=>item.inactiveHistorical||item.pathEnabled===false)
@@ -4140,7 +4133,7 @@ function showSensorHealth(d){
         d.active_technology===technology;
       $(`#live-${technology}-health`).textContent=
         `${item.connection||'unknown'} · ${item.freshness||'unavailable'} · `+
-        `${contributes?'contributing':'selected'}`;
+        `${contributes?'active':'standby'}`;
     }
   });
   if(!selected.size){
@@ -4944,6 +4937,14 @@ function receiverMeasurementTelemetry(receiver,measurement,d){
   };
   const freshnessText=`${freshnessLabels[freshness]||freshness}`+
     (sampleAge===null?'':` · ${sampleAge.toFixed(1)}s old`);
+  const communicationLabels={
+    communicating:'Communicating',no_recent_communication:'No recent communication',
+    unknown:'Unknown',
+  };
+  const transportLabels={
+    linux_wifi_capture:'Linux Wi-Fi capture',esp32_udp:'ESP32 UDP',
+    not_applicable:'Not applicable',
+  };
   const calibrationProgress=receiverCalibrationProgressText(status,diagnostic);
   const reason=receiverMeasurementReasonText(
     status.blocker_reason||status.not_contributing_reason);
@@ -4973,6 +4974,10 @@ function receiverMeasurementTelemetry(receiver,measurement,d){
     configured:status.configured_enabled===true,
     routeAvailable:status.route_available===true,
     runtimeAvailable:status.runtime_available===true,
+    communication:communicationLabels[status.communication_status]||
+      status.communication_status||'Unknown',
+    transport:transportLabels[status.communication_transport]||
+      status.communication_transport||'Transport unknown',
     freshness:freshnessText,
     calibration:`${calibrationLabels[calibrationStatus]||calibrationStatus}`+
       (calibrationProgress?` · ${calibrationProgress}`:''),
@@ -5127,12 +5132,17 @@ function updateReceiverMeasurementPanel(panel,receiver,d){
   }
   const details={
     availability:`${telemetry.configured?'Enabled':'Disabled'} · route `+
-      `${telemetry.routeAvailable?'available':'unavailable'} · runtime `+
+      `${telemetry.routeAvailable?'available':'unavailable'} · `+
+      `${telemetry.transport} · ${telemetry.communication} · runtime `+
       `${telemetry.runtimeAvailable?'available':'unavailable'}`,
     freshness:telemetry.freshness,
     calibration:telemetry.calibration,
     detection:`${telemetry.eligible?'Eligible':'Not eligible'} · `+
-      `${telemetry.contributing?'Contributing':'Not contributing'}`,
+      `${telemetry.contributing
+        ?'Fresh calibrated input · active update; final score inclusion unreported'
+        :telemetry.eligible
+          ?'No active-update input participation reported'
+          :'No participation'}`,
     signal:telemetry.signal,
     reason:telemetry.reason||'No blocker reported',
     algorithm:telemetry.algorithm,
@@ -5949,40 +5959,17 @@ $('#sensor-show-all-technologies').addEventListener('change',()=>{
   if(lastSnap)renderRadioMethods(lastSnap);
 });
 const bssidStatusText={
-  live:'Live',
+  live:'Fresh',
+  partial:'Partial observation',
+  fresh:'Fresh',
   calibrating:'Calibrating',
   cached:'Cached',
   stale:'Stale',
   unavailable:'Unavailable',
-  recent:'Recently seen',
-  'not-seen':'Not seen',
-  'not-reachable':'Not reachable',
+  'not-seen':'No sample observed',
+  'no-sample':'No sample observed',
   disabled:'Disabled'
 };
-const bssidStatusStorageKey='ravenscope.bssid-status.v1';
-function loadBssidStatusCache(){
-  const cache=new Map();
-  try{
-    const saved=JSON.parse(localStorage.getItem(bssidStatusStorageKey)||'{}');
-    Object.entries(saved).forEach(([key,value])=>{
-      if(value&&Number.isFinite(Number(value.ts))){
-        cache.set(key,{
-          ts:Number(value.ts),
-          everCalibrated:value.everCalibrated===true
-        });
-      }
-    });
-  }catch(_error){}
-  return cache;
-}
-function saveBssidStatusCache(cache){
-  try{
-    localStorage.setItem(bssidStatusStorageKey,JSON.stringify(
-      Object.fromEntries(cache)));
-  }catch(_error){}
-}
-const bssidStatusCache=loadBssidStatusCache();
-const bssidDisplayGraceSeconds=30;
 const calibrationPairPending=new Set();
 const calibrationPairNotices=new Map();
 let calibrationPairsRenderKey='';
@@ -6059,82 +6046,80 @@ function csiOnChannelCandidates(d,receiver){
 function configuredBssidInventory(d){
   const policies=d.sensing_links||[];
   const measurements=d.sensing_measurements||[];
-  const disabledByReceiver=d.disabled_bssids_by_receiver||{};
+  const routeFacts=d.sensing_routes||[];
+  const policiesById=new Map(policies.map(policy=>[policy.id,policy]));
   return (d.access_points||[]).flatMap(ap=>(ap.bssids||[]).map(bssid=>{
     const key=String(bssid).toUpperCase();
     const metadata=(ap.bssid_metadata||{})[key]||{};
     const label=metadata.label||
       [ap.name,metadata.band,metadata.channel==null?'':`ch ${metadata.channel}`]
         .filter(Boolean).join(' · ');
-    const enabled=policies.some(policy=>
-      policy.measurement==='rssi'&&policy.enabled!==false&&
-      !new Set((disabledByReceiver[policy.receiver]||[]).map(value=>
-        String(value).toUpperCase())).has(key));
     const rssiFrequency=measurements.find(row=>
       String(row.bssid||'').toUpperCase()===key&&
       row.signal_type==='rssi'&&validFrequencyMhz(row.frequency_mhz)!=null);
     const bssidFrequency=validFrequencyMhz(rssiFrequency?.frequency_mhz)||
       channelFrequencyMhz(metadata.channel,metadata.band);
-    const routes=policies.filter(policy=>policy.measurement==='rssi').map(policy=>{
-      const measurement=measurements.find(row=>
-        String(row.bssid||'').toUpperCase()===key&&
-        row.signal_type===policy.measurement&&
-        row.receiver_id===policy.receiver);
-      const disabled=new Set((disabledByReceiver[policy.receiver]||[]).map(value=>
-        String(value).toUpperCase()));
-      const pathEnabled=!disabled.has(key);
-      const makeRoute=(status,age=0)=>({
-        policy,measurement,status,age,enabled:pathEnabled
-      });
-      const cacheKey=`${policy.receiver}|${policy.measurement}|${key}`;
-      const observedAt=measurement?Number(measurement.ts):NaN;
-      const cached=bssidStatusCache.get(cacheKey);
-      let status;
-      if(!pathEnabled||!policy.enabled)status='disabled';
-      else if(measurement?.freshness==='cached'){
-        status='cached';
-        return makeRoute(status,Number(measurement.sample_age)||0);
-      }else if(measurement?.freshness==='stale'){
-        status='stale';
-        return makeRoute(status,Number(measurement.sample_age)||Infinity);
-      }else if(measurement?.freshness==='unavailable'){
-        status='unavailable';
-        return makeRoute(status,Infinity);
-      }
-      else if(measurement&&measurement.connected!==false&&
-          measurement.fresh===true&&measurement.freshness==='fresh'){
-        status=measurement.calibrated?'live':'calibrating';
-        const updated={
-          ts:Number.isFinite(observedAt)?observedAt:Date.now()/1000,
-          everCalibrated:!!measurement.calibrated||!!cached?.everCalibrated
+    const routes=routeFacts.filter(route=>
+      route.measurement==='rssi'&&
+      String(route.bssid||'').toUpperCase()===key).map(route=>{
+        const policy=policiesById.get(route.link_id)||{};
+        const measurement=measurements.find(row=>
+          String(row.bssid||'').toUpperCase()===key&&
+          row.signal_type==='rssi'&&row.receiver_id===route.receiver_id);
+        return {
+          policy:{
+            ...policy,
+            receiver:route.receiver_id,
+            receiver_name:route.receiver_name,
+            receiver_location:route.receiver_location,
+            measurement:route.measurement,
+            configured_enabled:route.configured_enabled,
+          },
+          measurement,
+          status:route.status==='no_sample'?'not-seen':route.status,
+          canonicalStatus:route.status,
+          age:route.sample_age!=null&&Number.isFinite(Number(route.sample_age))
+            ?Number(route.sample_age):Infinity,
+          enabled:route.enabled===true,
+          eligibleForDetection:route.eligible_for_detection===true,
+          contributing:route.contributing===true,
+          transport:{
+            linux_wifi_capture:'Linux Wi-Fi capture',esp32_udp:'ESP32 UDP',
+            not_applicable:'Not applicable',
+          }[route.transport]||'Transport unknown',
+          calibrationStatus:route.calibration_status||'not_reported',
+          notContributingReason:route.not_contributing_reason||null,
         };
-        if(!cached||cached.ts!==updated.ts||
-           cached.everCalibrated!==updated.everCalibrated){
-          bssidStatusCache.set(cacheKey,updated);
-          saveBssidStatusCache(bssidStatusCache);
-        }
-      }else{
-        const age=cached?Math.max(0,Date.now()/1000-cached.ts):Infinity;
-        status=age<=bssidDisplayGraceSeconds
-          ? 'recent'
-          : cached?.everCalibrated?'not-reachable':'not-seen';
-        return makeRoute(status,age);
-      }
-      return makeRoute(status,0);
-    });
-    const activeRoutes=routes.filter(route=>
-      route.policy.enabled&&route.enabled);
-    const status=!enabled?'disabled'
-      :activeRoutes.some(route=>route.status==='live')?'live'
-        :activeRoutes.some(route=>route.status==='calibrating')?'calibrating'
-          :activeRoutes.some(route=>route.status==='cached')?'cached'
-            :activeRoutes.some(route=>route.status==='stale')?'stale'
-              :activeRoutes.some(route=>route.status==='recent')?'recent'
-                :activeRoutes.some(route=>route.status==='not-reachable')?'not-reachable'
-                  :activeRoutes.some(route=>route.status==='unavailable')?'unavailable'
-                    :activeRoutes.length?'not-seen':'disabled';
-    return {ap,bssid:key,routes,status,enabled,label,bssidFrequency};
+      });
+    const activeRoutes=routes.filter(route=>route.enabled);
+    const freshRouteCount=activeRoutes.filter(route=>
+      route.canonicalStatus==='fresh').length;
+    const status=!activeRoutes.length?'disabled'
+      :freshRouteCount===activeRoutes.length?'live'
+        :freshRouteCount?'partial'
+          :activeRoutes.some(route=>
+            route.canonicalStatus==='stale')?'stale'
+            :activeRoutes.some(route=>
+              route.canonicalStatus==='cached')?'cached'
+            :activeRoutes.some(route=>
+              route.canonicalStatus==='unavailable')?'unavailable'
+              :'not-seen';
+    return {
+      ap,bssid:key,routes,status,enabled:activeRoutes.length>0,label,
+      bssidFrequency,freshRouteCount,enabledRouteCount:activeRoutes.length,
+    };
   }));
+}
+function bssidAggregateLabel(item){
+  if(item.status==='disabled')return 'Disabled';
+  if(item.freshRouteCount>0){
+    return `Observed by ${item.freshRouteCount} of `+
+      `${item.enabledRouteCount} enabled receiver routes`;
+  }
+  if(item.status==='stale')return 'No current observations · stale samples';
+  if(item.status==='cached')return 'No current observations · cached samples';
+  if(item.status==='unavailable')return 'No current observations · unavailable';
+  return 'No sample observed on enabled receiver routes';
 }
 function calibrationPairKey(receiverId,bssid,measurement){
   return `${receiverId}|${String(bssid||'').toUpperCase()}|${measurement}`;
@@ -6498,33 +6483,28 @@ function calibrationPill(text,className){
   return item;
 }
 function routeDetail(route){
-  const describe=text=>text;
-  if(route.status==='cached'){
-    return describe(
-      `${route.policy.measurement.toUpperCase()} cached · ${Number(route.age).toFixed(2)}s old`);
-  }
-  if(route.status==='stale'){
-    return describe(
-      `${route.policy.measurement.toUpperCase()} stale · ${Number(route.age).toFixed(1)}s old`);
-  }
-  if(route.status==='recent'){
-    return describe(
-      `${route.policy.measurement.toUpperCase()} recently seen · ${Math.ceil(route.age)}s ago`);
-  }
-  if(route.status==='unavailable'){
-    return describe(
-      `${route.policy.measurement.toUpperCase()} unavailable · source age unknown`);
-  }
+  const freshness=route.canonicalStatus||route.status;
+  const statusLabel=bssidStatusText[freshness]||
+    bssidStatusText[route.status]||freshness;
+  const receiver=route.policy.receiver_name||route.policy.receiver;
   const measurement=route.measurement;
-  let value='';
-  if(measurement&&measurement.value!=null){
-    value=measurement.signal_type==='rssi'
-      ? ` · ${Number(measurement.value).toFixed(1)} ${measurement.unit||'dBm'}`
-      : ` · ${Number(measurement.value).toFixed(3)} score`;
-  }
-  const band=measurement&&measurement.band?` · ${measurement.band}`:'';
-  return describe(
-    `${route.policy.measurement.toUpperCase()} ${bssidStatusText[route.status]}${value}${band}`);
+  const age=Number.isFinite(route.age)?` · ${route.age.toFixed(1)}s old`:'';
+  const transport=route.transport?` · ${route.transport}`:'';
+  const calibration=route.calibrationStatus.replaceAll('_',' ');
+  const participation=route.contributing
+    ?' · fresh calibrated input · active update; final score inclusion unreported'
+    :route.eligibleForDetection
+      ?` · eligible · ${route.notContributingReason
+        ?route.notContributingReason.replaceAll('_',' ')
+        :'no current input participation reported'}`:'';
+  const value=measurement&&measurement.value!=null
+    ?measurement.signal_type==='rssi'
+      ?` · ${Number(measurement.value).toFixed(1)} ${measurement.unit||'dBm'}`
+      :` · ${Number(measurement.value).toFixed(3)} score`
+    :'';
+  const band=measurement?.band?` · ${measurement.band}`:'';
+  return `${receiver} · ${route.policy.measurement.toUpperCase()} · `+
+    `${statusLabel}${transport}${age} · ${calibration}${value}${band}${participation}`;
 }
 function rssiLinkForBssid(d,item){
   const route=item.routes.find(candidate=>
@@ -6581,9 +6561,15 @@ function renderBssidStatuses(d){
     $('#scope-bssid-status').innerHTML='';
     return;
   }
-  const counts={live:0,calibrating:0,recent:0,'not-seen':0,'not-reachable':0,disabled:0};
-  inventory.forEach(item=>counts[item.status]++);
-  const summary=`${inventory.length} configured · ${counts.live} live · ${counts.calibrating} calibrating · ${counts.recent} recent · ${counts['not-seen']} not seen · ${counts['not-reachable']} not reachable`;
+  const counts={live:0,partial:0,'no-current':0,disabled:0};
+  inventory.forEach(item=>{
+    if(Object.hasOwn(counts,item.status))counts[item.status]++;
+  });
+  counts['no-current']=inventory.filter(item=>
+    item.enabled&&item.freshRouteCount===0).length;
+  const summary=`${inventory.length} configured · ${counts.live} fully observed · `+
+    `${counts.partial} partial · ${counts['no-current']} with no current observations · `+
+    `${counts.disabled} disabled`;
   panel.innerHTML='';
   const summaryEl=document.createElement('div');summaryEl.className='bssid-summary';
   summaryEl.textContent=summary;panel.appendChild(summaryEl);
@@ -6612,7 +6598,7 @@ function renderBssidStatuses(d){
       ident.append(label,mac);
       const status=document.createElement('span');
       status.className=`route-status ${item.status}`;
-      status.textContent=bssidStatusText[item.status];
+      status.textContent=bssidAggregateLabel(item);
       const detail=document.createElement('div');detail.className='bssid-detail';
       detail.textContent=item.routes.length
         ? item.routes.map(routeDetail).join(' · ')
@@ -6643,16 +6629,38 @@ function renderBssidStatuses(d){
   inventory.forEach(item=>{
     const chip=document.createElement('div');
     chip.className=`scope-bssid-chip ${item.status}`;
-    chip.title=`${item.label} · ${item.bssid} · ${bssidStatusText[item.status]}`;
+    chip.title=`${item.label} · ${item.bssid} · ${bssidAggregateLabel(item)}`;
     chip.setAttribute('aria-label',chip.title);
     const dot=document.createElement('i');dot.className='scope-dot';
     const name=document.createElement('span');name.className='scope-label';
     name.textContent=item.label;
     const status=document.createElement('b');status.className='scope-state';
-    status.textContent=bssidStatusText[item.status];
+    status.textContent=bssidAggregateLabel(item);
     const bssid=document.createElement('small');bssid.textContent=item.bssid;
     chip.append(dot,name,status,bssid);scopeList.appendChild(chip);
   });
+}
+function receiverMeasurementRouteStatus(route,measurement,receiverEnabled){
+  const disabled=receiverEnabled===false||route?.enabled===false;
+  const statusKey=disabled?'disabled':
+    route?.status==='no_sample'?'not-seen':
+      route?.status||'unavailable';
+  const status=bssidStatusText[statusKey]||
+    statusKey.replaceAll('_',' ');
+  const calibration=route?.calibration_status
+    ?String(route.calibration_status).replaceAll('_',' '):'not reported';
+  const eligibility=route?.eligible_for_detection===true
+    ?'eligible'
+    :route?.not_contributing_reason
+      ?`not eligible (${String(route.not_contributing_reason).replaceAll('_',' ')})`
+      :route?'not eligible':'eligibility not reported';
+  const communication=route?.communication_status||'unknown';
+  return {
+    className:`route-status ${statusKey}`,
+    text:`${measurement.toUpperCase()}: ${status} · `+
+      `communication ${communication} · calibration ${calibration} · `+
+      eligibility,
+  };
 }
 function renderReceiverLevelCsiMeasurements(panel,d){
   const links=(d.sensing_links||[]).filter(link=>
@@ -6681,20 +6689,12 @@ function renderReceiverLevelCsiMeasurements(panel,d){
       row.receiver_id===link.receiver||
       (link.node_id!=null&&Number(row.node_id)===Number(link.node_id)));
     const receiverMode=receiver?.sensing_mode||'csi';
-    const showCsi=receiverMode==='csi';
-    const showRssi=receiverMode==='rssi';
-    const enabled=link.enabled!==false&&
-      link.receiver_enabled!==false&&receiver?.enabled!==false;
-    const currentRows=[
-      showCsi?{health:csiNode,measurement:csiMeasurement}:null,
-      showRssi?{health:rssiNode,measurement:rssiMeasurement}:null
-    ].filter(Boolean);
-    const fresh=currentRows.some(item=>
-      item.health?.fresh===true||item.measurement?.fresh===true);
-    const connected=currentRows.some(item=>
-      item.health?.connected===true||item.measurement?.connected===true);
-    const calibrated=currentRows.every(item=>
-      item.health?.calibrated===true||item.measurement?.calibrated===true);
+    const showCsi=receiverMode==='csi'||receiverMode==='combined';
+    const showRssi=receiverMode==='rssi'||receiverMode==='combined';
+    const selectedRoutes=(d.sensing_routes||[]).filter(route=>
+      route.receiver_id===link.receiver&&
+      ((showCsi&&route.measurement==='csi')||
+       (showRssi&&route.measurement==='rssi')));
     const frequency=csiNode?.frequency_mhz??csiMeasurement?.frequency_mhz;
     const csiScore=showCsi&&(
       csiNode?.calibrated===true||csiMeasurement?.calibrated===true)
@@ -6709,6 +6709,22 @@ function renderReceiverLevelCsiMeasurements(panel,d){
     const nodeId=link.node_id??receiver?.node_id;
     const metadata=receiver?.metadata||{};
     const source=metadata.monitored_source||{};
+    const effectiveSourceMac=
+      metadata.effective_source_filter?.mac||source.mac||'';
+    const rssiRoutes=selectedRoutes.filter(route=>
+      route.measurement==='rssi');
+    const effectiveRssiRoute=effectiveSourceMac
+      ?rssiRoutes.find(route=>
+          route.source_scope==='effective_monitored_source'&&
+          String(route.bssid||'').toUpperCase()===
+            String(effectiveSourceMac).toUpperCase())
+      :rssiRoutes.find(route=>
+          route.source_scope==='effective_monitored_source');
+    const rssiRoute=effectiveRssiRoute||
+      rssiRoutes.find(route=>route.bssid==null);
+    const csiRoutes=selectedRoutes.filter(route=>
+      route.measurement==='csi');
+    const csiRoute=csiRoutes.find(route=>route.bssid==null)||csiRoutes[0];
     const sourceText=source.resolution==='known'
       ?`Effective monitored AP: ${source.ap_name||'known AP'} · ${source.mac} · `+
         `AP location ${source.ap_location||'unknown'}; not per-frame identity`
@@ -6744,17 +6760,24 @@ function renderReceiverLevelCsiMeasurements(panel,d){
     mac.textContent=`${receiverMode.toUpperCase()} · ${sourceText} · `+
       `${persistedText}${mismatch}`;
     ident.append(label,mac);
-    const statusKey=!enabled?'disabled':
-      fresh?(calibrated?'live':'calibrating'):
-        connected?'cached':
-          csiNode?.freshness==='stale'||rssiNode?.freshness==='stale'
-            ?'stale':'not-reachable';
-    const status=document.createElement('span');
-    status.className=`route-status ${statusKey}`;
-    status.textContent=bssidStatusText[statusKey]||statusKey;
     const controls=document.createElement('div');
-    controls.className='bssid-actions';
-    controls.appendChild(status);
+    controls.className='bssid-actions receiver-tech-statuses';
+    if(showRssi){
+      const status=receiverMeasurementRouteStatus(
+        rssiRoute,'rssi',receiver?.enabled!==false);
+      const badge=document.createElement('span');
+      badge.className=status.className;
+      badge.textContent=status.text;
+      controls.appendChild(badge);
+    }
+    if(showCsi){
+      const status=receiverMeasurementRouteStatus(
+        csiRoute,'csi',receiver?.enabled!==false);
+      const badge=document.createElement('span');
+      badge.className=status.className;
+      badge.textContent=status.text;
+      controls.appendChild(badge);
+    }
     const detail=document.createElement('div');
     detail.className='bssid-detail';
     detail.textContent=
@@ -6762,9 +6785,10 @@ function renderReceiverLevelCsiMeasurements(panel,d){
       `${metadata.channel==null
         ?frequency==null?'Unavailable':frequencyDescription(frequency)
         :`ch ${metadata.channel}`}`+
-      ` · Receiver location: ${receiver?.location||link.receiver_location||'Unknown'} · `+
+      ` · Receiver setting: ${receiver?.enabled===false?'disabled':'enabled'} · `+
+      `Metadata freshness: ${metadata.metadata_freshness||metadata.status||'unavailable'} · `+
+      `Receiver location: ${receiver?.location||link.receiver_location||'Unknown'} · `+
       `Frame RSSI: ${rawRssi==null?'Unavailable':`${rawRssi} dBm`} · `+
-      `Metadata: ${metadata.status||'unavailable'} · `+
       `radio link ${source.mac||'unfiltered / unknown'} · `+
       (showCsi&&csiAlgorithm==='ruview_reference'
         ?` · RuView raw phase variance: ${
@@ -6843,15 +6867,8 @@ function renderMeasurements(d){
   const routes=inventory.flatMap(item=>item.routes
     .filter(route=>technologies.includes(route.policy.measurement))
     .map(route=>({item,route})));
-  const receiverPaths=(d.sensing_links||[]).filter(link=>
-    link.measurement==='csi').flatMap(link=>{
-      const receiver=(d.receivers||[]).find(item=>item.id===link.receiver)||{};
-      const mode=receiver.sensing_mode||'csi';
-      const modes=mode==='combined'?['csi','rssi']:[mode];
-      return modes.filter(type=>technologies.includes(type)).map(type=>({
-        ...link,measurement:type,receiver_mode:mode
-      }));
-    });
+  const receiverPaths=(d.sensing_routes||[]).filter(route=>
+    route.bssid==null&&technologies.includes(route.measurement));
   if(!routes.length&&!receiverPaths.length){
     const empty=document.createElement('div');
     empty.className='activity-empty';
@@ -6878,50 +6895,42 @@ function renderMeasurements(d){
     row.append(ident,status);
     list.appendChild(row);
   });
-  receiverPaths.forEach(link=>{
+  receiverPaths.forEach(route=>{
+    const link=(d.sensing_links||[]).find(item=>item.id===route.link_id)||{};
     const measurement=(d.sensing_measurements||[]).find(row=>
-      row.receiver_id===link.receiver&&
-      row.signal_type===link.measurement&&
-      row.bssid==null);
-    const healthRows=(d.sensor_health?.[link.measurement]?.receiver_health||[]);
+      row.receiver_id===route.receiver_id&&
+      row.signal_type===route.measurement&&
+      (route.measurement==='csi'||
+        (route.effective_source_bssid
+          ?String(row.bssid||'').toUpperCase()===
+            String(route.effective_source_bssid).toUpperCase()
+          :row.bssid==null)));
+    const healthRows=(d.sensor_health?.[route.measurement]?.receiver_health||[]);
     const nodeHealth=healthRows.find(row=>
-      row.receiver_id===link.receiver||
+      row.receiver_id===route.receiver_id||
       (link.node_id!=null&&Number(row.node_id)===Number(link.node_id)));
     const frequency=nodeHealth?.frequency_mhz??measurement?.frequency_mhz;
     const channel=frequencyDescription(frequency);
-    const enabled=link.enabled!==false&&link.receiver_enabled!==false;
-    const fresh=measurement?.connected!==false&&
-      measurement?.fresh===true&&measurement?.freshness==='fresh';
-    const calibrated=measurement?.calibrated===true||
-      (d.calibration_paths||[]).some(path=>
-        path.receiver_id===link.receiver&&path.measurement===link.measurement&&
-        path.bssid==null&&path.calibrated);
+    const calibrated=route.calibrated===true;
     const row=document.createElement('div');row.className='radio-method-row';
     const ident=document.createElement('div');ident.className='radio-method-ident';
     ident.textContent=
-      `${link.receiver_name||link.receiver} · ${link.measurement.toUpperCase()} · receiver-level`;
+      `${route.receiver_name||route.receiver_id} · ${route.measurement.toUpperCase()} · receiver-level`;
     const detail=document.createElement('small');
     detail.textContent=
       `Protocol: ${measurement?.protocol||'ADR-018'} · Node ${link.node_id??'—'} · `+
        `Operating channel: ${channel} · Attribution: receiver-level; emitter BSSID unknown · `+
-      (link.measurement==='rssi'
+      (route.measurement==='rssi'
         ?`Frame RSSI: ${measurement?.rssi_dbm==null?'—':`${measurement.rssi_dbm} dBm`} · `
         :'')+
-      `Calibration: ${calibrated?'Ready':'Learning'} · `+
+      `Calibration: ${route.calibration_status||'not reported'} · `+
+      `Communication: ${route.communication_status||'unknown'} · `+
       `Motion score: ${measurement?.value==null?'—':Number(measurement.value).toFixed(3)}`;
     ident.appendChild(detail);
     const status=document.createElement('div');
-    status.className=`route-status ${
-      !enabled?'disabled':
-        fresh?(calibrated?'live':'calibrating'):
-          measurement?.connected!==false&&measurement?'cached':
-            nodeHealth?.freshness==='stale'?'stale':
-              nodeHealth?.connected?'cached':'unavailable'}`;
-    status.textContent=!enabled?'Disabled':
-      fresh?calibrated?'Live':'Calibrating':
-        measurement?.connected!==false&&measurement?'Cached':
-          nodeHealth?.freshness==='stale'?'Stale':
-            nodeHealth?.connected?'Cached':'Not reachable';
+    const statusKey=route.status==='no_sample'?'not-seen':route.status;
+    status.className=`route-status ${statusKey}`;
+    status.textContent=bssidStatusText[statusKey]||statusKey;
     row.append(ident,status);
     list.appendChild(row);
   });

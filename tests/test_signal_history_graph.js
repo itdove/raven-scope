@@ -32,6 +32,8 @@ const tooltipSource = between(
   'function showReceiverGraphTooltip(', 'function bindReceiverGraphCanvas(');
 const receiverPathEntriesSource = between(
   'function receiverPathEntries(', 'function updateReceiverPaths(');
+const bssidInventorySource = between(
+  'function configuredBssidInventory(', 'function calibrationPairKey(');
 const graphControlSource = between(
   "document.querySelectorAll('[data-graph-mode]')",
   'function navigateGraphDay(');
@@ -858,12 +860,20 @@ test('ADR-018 effective source and unknown receiver attribution are not inferred
   }), '');
 });
 
-test('receiver model exposes disabled and disconnected receiver states', () => {
+test('receiver model keeps administration separate from measurement freshness', () => {
   const context = makeGraphContext();
   const receivers = [
     {id: 'ready', name: 'Ready', type: 'linux_wifi', enabled: true},
     {id: 'off', name: 'Disabled', type: 'esp32_csi', enabled: false},
-    {id: 'lost', name: 'Disconnected', type: 'esp32_csi', enabled: true},
+    {
+      id: 'lost', name: 'Receiver', type: 'linux_wifi', enabled: true,
+      measurements: {
+        rssi: {
+          supported: true, configured_enabled: true, freshness: 'stale',
+          calibration_status: 'ready',
+        },
+      },
+    },
   ];
   const links = receivers.map(receiver => ({
     receiver: receiver.id, measurement: receiver.type === 'linux_wifi' ? 'rssi' : 'csi',
@@ -884,12 +894,108 @@ test('receiver model exposes disabled and disconnected receiver states', () => {
   'Disabled');
   assert.equal(context.receiverRuntimeStatus(
     models.find(item => item.receiver.id === 'lost').receiver, snapshot).label,
-  'Disconnected');
+  'Enabled · RSSI stale');
+  const staleMetadataReceiver = {
+    id: 'esp-fresh-udp', name: 'ESP fresh UDP', type: 'esp32_csi',
+    enabled: true,
+    metadata: {metadata_freshness: 'stale'},
+    measurements: {
+      rssi: {
+        supported: true, configured_enabled: true, freshness: 'fresh',
+      },
+      csi: {
+        supported: true, configured_enabled: false, freshness: 'unavailable',
+      },
+    },
+  };
+  const independentStatus=context.receiverRuntimeStatus(
+    staleMetadataReceiver, snapshot);
+  assert.match(independentStatus.label, /Enabled · RSSI fresh/);
+  assert.match(independentStatus.label, /CSI disabled/);
+  assert.match(independentStatus.label, /Metadata stale/);
+  const enabledWithoutMeasurements=context.receiverRuntimeStatus({
+    id:'idle',name:'Idle receiver',type:'linux_wifi',enabled:true,
+    measurements:{
+      rssi:{supported:true,configured_enabled:false,freshness:'unavailable'},
+      csi:{supported:false,configured_enabled:false,freshness:'unavailable'},
+    },
+  },snapshot);
+  assert.equal(enabledWithoutMeasurements.label,'Enabled · RSSI disabled');
+  const mixedEspStatus=context.receiverRuntimeStatus({
+    id:'mixed-esp',name:'Mixed ESP',type:'esp32_csi',enabled:true,
+    metadata:{metadata_freshness:'stale'},
+    measurements:{
+      rssi:{
+        supported:true,configured_enabled:true,freshness:'fresh',
+        calibration_status:'ready',
+      },
+      csi:{
+        supported:true,configured_enabled:true,freshness:'stale',
+        calibration_status:'ready',
+      },
+    },
+  },snapshot);
+  assert.match(mixedEspStatus.label,/RSSI fresh/);
+  assert.match(mixedEspStatus.label,/CSI stale/);
+  assert.match(mixedEspStatus.label,/Metadata stale/);
+  const freshMetadataStatus=context.receiverRuntimeStatus({
+    id:'metadata-first',name:'Metadata First',type:'esp32_csi',enabled:true,
+    metadata:{metadata_freshness:'fresh'},
+    measurements:{
+      rssi:{
+        supported:true,configured_enabled:false,freshness:'unavailable',
+      },
+      csi:{
+        supported:true,configured_enabled:true,freshness:'stale',
+        calibration_status:'ready',
+      },
+    },
+  },snapshot);
+  assert.match(freshMetadataStatus.label,/CSI stale/);
+  assert.match(freshMetadataStatus.label,/Metadata fresh/);
+  const csiOnlyStatus=context.receiverRuntimeStatus({
+    id:'csi-only',name:'CSI only',type:'esp32_csi',enabled:true,
+    metadata:{metadata_freshness:'fresh'},
+    measurements:{
+      rssi:{
+        supported:true,configured_enabled:false,freshness:'unavailable',
+      },
+      csi:{
+        supported:true,configured_enabled:true,freshness:'fresh',
+        calibration_status:'ready',
+      },
+    },
+  },snapshot);
+  assert.match(csiOnlyStatus.label,/RSSI disabled/);
+  assert.match(csiOnlyStatus.label,/CSI fresh/);
+  const calibratingStatus=context.receiverRuntimeStatus({
+    id:'calibrating-esp',name:'Calibrating ESP',type:'esp32_csi',enabled:true,
+    metadata:{metadata_freshness:'fresh'},
+    measurements:{
+      csi:{
+        supported:true,configured_enabled:true,freshness:'fresh',
+        calibration_status:'calibrating',
+      },
+    },
+  },snapshot);
+  assert.match(calibratingStatus.label,/CSI fresh · calibrating/);
+  const disabledWithHistory=context.receiverRuntimeStatus({
+    id:'disabled-history',name:'Disabled History',type:'linux_wifi',
+    enabled:false,
+    measurements:{
+      rssi:{
+        supported:true,configured_enabled:true,freshness:'stale',
+      },
+    },
+  },{sensing_measurements:[{
+    receiver_id:'disabled-history',signal_type:'rssi',
+    connected:true,fresh:false,freshness:'stale',
+  }]});
+  assert.equal(disabledWithHistory.label,'Disabled');
 });
 
-test('disconnected measurement paths are not mislabeled as cached', () => {
+test('unobserved measurement paths are not mislabeled as unreachable', () => {
   const context = makeGraphContext();
-  context.configuredBssidInventory = () => [];
   vm.runInContext(receiverPathEntriesSource, context);
   const receiver = {
     id: 'esp-room', name: 'ESP32 CSI receiver', type: 'esp32_csi',
@@ -901,18 +1007,95 @@ test('disconnected measurement paths are not mislabeled as cached', () => {
     model: {receiver, links: [link], series: []},
   };
   const snapshot = {
-    sensing_measurements: [{
-      receiver_id: receiver.id, signal_type: 'rssi', bssid: bssidA,
-      connected: false, fresh: false, freshness: 'stale',
+    sensing_routes: [{
+      link_id: 'esp-room-rssi',
+      receiver_id: receiver.id,
+      receiver_name: receiver.name,
+      measurement: 'rssi',
+      bssid: bssidA,
+      access_point_name: 'AP A',
+      enabled: true,
+      status: 'no_sample',
+      sample_age: null,
+      calibrated: false,
+      calibration_status: 'not_observed',
+      eligible_for_detection: true,
+      contributing: false,
+      source_scope: 'effective_monitored_source',
+      attribution_level: 'effective_monitored_source',
+      effective_source_bssid: bssidA,
+      metadata_freshness: 'fresh',
     }],
-    sensor_health: {rssi: {receiver_health: [{
-      receiver_id: receiver.id, connected: false, freshness: 'stale',
-    }]}},
-    calibration_paths: [],
   };
   const entries = context.receiverPathEntries(record, snapshot);
   assert.equal(entries.length, 1);
-  assert.equal(entries[0].status, 'not-reachable');
+  assert.equal(entries[0].status, 'not-seen');
+  assert.match(entries[0].detail, /ESP32 CSI receiver · RSSI · No sample observed/);
+  assert.match(entries[0].detail, /not per-frame identity/);
+  assert.doesNotMatch(entries[0].detail, /reachable/i);
+});
+
+test('active-update input readiness does not claim final score inclusion', () => {
+  assert.match(
+    receiverPathEntriesSource,
+    /fresh calibrated input · active update; final score inclusion unreported/);
+  assert.match(
+    html,
+    /Fresh calibrated input · active update; final score inclusion unreported/);
+  assert.doesNotMatch(receiverPathEntriesSource, /feeding detection/i);
+});
+
+test('BSSID aggregate reports partial per-receiver coverage from canonical routes', () => {
+  const context = makeGraphContext({
+    validFrequencyMhz(value) {
+      const frequency = Number(value);
+      return Number.isFinite(frequency) && frequency > 0
+        ? Math.round(frequency) : null;
+    },
+    channelFrequencyMhz() { return null; },
+  });
+  vm.runInContext(bssidInventorySource, context);
+  const inventory = context.configuredBssidInventory({
+    access_points: [{
+      id: 'ap-a', name: 'AP A', location: 'Test area', bssids: [bssidA],
+    }],
+    sensing_links: [
+      {id: 'r1-rssi', receiver: 'r1', measurement: 'rssi', enabled: true},
+      {id: 'r2-rssi', receiver: 'r2', measurement: 'rssi', enabled: true},
+    ],
+    sensing_measurements: [{
+      receiver_id: 'r1', signal_type: 'rssi', bssid: bssidA,
+      fresh: true, freshness: 'fresh', calibrated: true, ts: 10,
+      value: -61, unit: 'dBm',
+    }],
+    sensing_routes: [
+      {
+        link_id: 'r1-rssi', receiver_id: 'r1', receiver_name: 'Receiver One',
+        measurement: 'rssi', bssid: bssidA, enabled: true, status: 'fresh',
+        sample_age: 0.2, calibrated: true, contributing: true,
+        eligible_for_detection: true,
+      },
+      {
+        link_id: 'r2-rssi', receiver_id: 'r2', receiver_name: 'Receiver Two',
+        measurement: 'rssi', bssid: bssidA, enabled: true,
+        status: 'no_sample', sample_age: null, calibrated: false,
+        contributing: false, eligible_for_detection: true,
+      },
+    ],
+  });
+  assert.equal(inventory.length, 1);
+  assert.equal(inventory[0].status, 'partial');
+  assert.equal(inventory[0].freshRouteCount, 1);
+  assert.equal(inventory[0].enabledRouteCount, 2);
+  assert.equal(
+    context.bssidAggregateLabel(inventory[0]),
+    'Observed by 1 of 2 enabled receiver routes');
+  assert.deepEqual(
+    Array.from(inventory[0].routes, route => route.policy.receiver_name),
+    ['Receiver One', 'Receiver Two']);
+  assert.deepEqual(
+    Array.from(inventory[0].routes, route => route.canonicalStatus),
+    ['fresh', 'no_sample']);
 });
 
 test('receiver graphs share one time range and graph controls do not change sensing configuration', () => {
