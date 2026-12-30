@@ -1,0 +1,64 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const html = fs.readFileSync(
+  path.join(__dirname, '..', 'ravenscope', 'web', 'index.html'), 'utf8');
+const css = html.match(/<style>([\s\S]*?)<\/style>/)?.[1] || '';
+
+function rule(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = [...css.matchAll(
+    new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'g'))];
+  assert.ok(matches.length, `missing CSS rule for ${selector}`);
+  return matches.map(match => match[1]).join('\n');
+}
+
+test('header, navigation, and main content share one responsive container', () => {
+  const wrap = html.indexOf('<div class="wrap">');
+  const chrome = html.indexOf('<div class="app-chrome">', wrap);
+  const main = html.indexOf('<main id="dashboard-main">', chrome);
+  const closingShell = html.indexOf('</main>', main);
+  assert.ok(wrap >= 0 && chrome > wrap && main > chrome);
+  assert.match(html.slice(closingShell, closingShell + 30), /^<\/main>\s*<\/div>/);
+
+  assert.match(rule('.wrap'), /width:\s*100%/);
+  assert.match(rule('.wrap'), /max-width:\s*1600px/);
+  assert.match(rule('.wrap'), /margin-inline:\s*auto/);
+  assert.match(rule('.app-chrome'), /width:\s*100%/);
+  assert.match(rule('#dashboard-main'), /width:\s*100%/);
+  assert.match(rule('.bar'), /min-width:\s*0/);
+  assert.match(rule('.tab-nav'), /min-width:\s*0/);
+});
+
+test('content grids may shrink instead of imposing min-content overflow', () => {
+  assert.match(rule('.grid'), /grid-template-columns:\s*minmax\(0,1\.55fr\)\s+minmax\(0,1fr\)/);
+  assert.match(rule('.grid>*,.col,.col>*'), /min-width:\s*0/);
+  assert.match(
+    css,
+    /@media\(max-width:880px\)\s*\{\s*\.grid\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.doesNotMatch(rule('body'), /overflow-x:\s*hidden/);
+});
+
+test('receiver measurement controls remain readable at desktop, tablet, and mobile widths', () => {
+  assert.match(rule('.sensor-card-grid'),
+    /grid-template-columns:\s*repeat\(auto-fit,minmax\(260px,1fr\)\)/);
+  assert.match(rule('.sensor-measurement-panel'), /min-width:\s*0/);
+  assert.match(rule('.sensor-measurement-details'),
+    /grid-template-columns:\s*repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(css, /@media\(max-width:700px\)/);
+  assert.match(css,
+    /\.sensor-measurement-details\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(css,
+    /@media\(max-width:640px\)\s*\{[^}]*\.wrap\{padding:/);
+  assert.match(rule('.sensor-measurement-detail'), /overflow-wrap:\s*anywhere/);
+});
+
+test('canvas charts stay within their responsive graph containers', () => {
+  assert.match(rule('canvas#wf'), /width:\s*100%/);
+  assert.match(rule('canvas#wf'), /max-width:\s*100%/);
+  assert.match(rule('canvas.signal-chart'), /width:\s*100%/);
+  assert.match(rule('canvas.signal-chart'), /max-width:\s*100%/);
+  assert.match(rule('.scope-disc'), /max-width:\s*100%/);
+});

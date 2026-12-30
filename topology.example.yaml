@@ -2,8 +2,8 @@
 # Access points are the optional authorized transmitter inventory. Native
 # ADR-018-only CSI configurations may leave this section empty.
 # Receivers describe collection hardware and policy; they do not belong to an AP.
-# Sensing links enable receiver/capability policy. ADR-018 CSI is receiver-level;
-# RSSI measurements identify their emitter BSSID.
+# Sensing links enable receiver/capability policy. ADR-018 never includes a
+# per-frame source MAC; ESP32 radio links use effective_filter_mac plus channel.
 access_points:
   - id: example-router
     name: "Example router"
@@ -24,13 +24,27 @@ receivers:
     name: "ESP32 CSI receiver A"
     type: esp32_csi
     location: "Example room"
-    node_id: 7
+    # Runtime ADR-018 node_id is discovered from GET /ota/status. If desired,
+    # expected_node_id may be set as a strict operator-managed expectation.
+    # Host address for GET /ota/status. If omitted, only a single /32
+    # allowed_sources entry is eligible for management-address inference.
+    management_address: "192.0.2.40"
     # Source IP allowlist and Node ID are filters, not cryptographic identity.
     allowed_sources:
       - "192.0.2.40/32"
     bind_address: "0.0.0.0"
     port: 5005
     calibration_seconds: 30
+    # Host-side CSI detector: ravenscope (default) or ruview_reference.
+    csi_algorithm: ravenscope
+    # RSSI and CSI processing are independently enabled in sensing settings.
+    # These links provide separate routes; initial defaults select at most one
+    # supported measurement, and later route changes do not rewrite its flags.
+    # RuView reference parameters; firmware defaults are K=8, threshold=0.
+    ruview_top_k: 8
+    ruview_presence_threshold: 0
+    # 128 for ESP32-S3; 256 for HE-capable C6/C5 firmware builds.
+    ruview_max_subcarriers: 128
 
 sensing_links:
   - id: laptop-rssi
@@ -40,4 +54,8 @@ sensing_links:
   - id: esp32-csi
     receiver: esp32-csi-a
     measurement: csi
+    enabled: true
+  - id: esp32-rssi
+    receiver: esp32-csi-a
+    measurement: rssi
     enabled: true

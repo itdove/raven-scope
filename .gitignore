@@ -19,6 +19,22 @@ ENV/
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Private runtime settings and user data exports. Default settings live
+# outside the repository; these rules also protect local copies in the tree.
+**/.config/ravenscope/
+settings.json
+*-settings.json
+*-state.json
+*calibration*.json
+*fingerprint*.json
+*fingerprint*.jsonl
+*csi-iq-capture*.jsonl
 
 # Local topologies can contain private BSSIDs, receiver addresses, and locations.
 access-points.yaml

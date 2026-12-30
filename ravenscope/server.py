@@ -5,7 +5,7 @@ Serves the single-file dashboard and local JSON/SSE monitoring endpoints:
   GET /api/state       -> current snapshot (JSON)
   GET /api/history     -> recent motion track + events + occupancy heatmap
   GET /api/alert-history -> recent activity, location, and arm-state transitions
-  GET /api/signal-history -> bounded authorized RSSI/CSI history + events
+  GET /api/signal-history -> bounded RSSI/CSI and global Hybrid history + events
   GET /api/health      -> process health for Uptime Kuma
   GET /api/monitoring  -> armed-gated activity state and location estimate
   GET /api/stream      -> Server-Sent Events: live snapshots + discrete events
@@ -66,6 +66,15 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, b'{"status":"ok","healthy":true}')
         if path == "/api/monitoring":
             return self._send(200, json.dumps(self.engine.get_monitoring()).encode())
+        if path == "/api/calibrations/export":
+            try:
+                payload = self.engine.export_calibrations()
+            except (OSError, ValueError) as exc:
+                return self._send(
+                    409, json.dumps({"error": str(exc)}).encode("utf-8"))
+            return self._send(
+                200, json.dumps(
+                    payload, allow_nan=False, sort_keys=True).encode("utf-8"))
         if path == "/api/history":
             return self._history()
         if path == "/api/alert-history":
@@ -104,12 +113,18 @@ class _Handler(BaseHTTPRequestHandler):
                 "/api/control", "/api/sensing-link", "/api/recalibrate",
                 "/api/fingerprint/session", "/api/fingerprint/reset",
                 "/api/alarm-settings",
-                "/api/bssid", "/api/receiver", "/api/sensing-mode",
+                "/api/bssid", "/api/receiver", "/api/receiver-mode",
+                "/api/receiver-measurements",
+                "/api/receiver-identity",
+                "/api/csi-algorithm", "/api/sensing-mode",
                 "/api/sensing-test", "/api/motion-thresholds"):
             return self._send(404, b'{"error":"not found"}')
         if (path in (
                 "/api/control", "/api/alarm-settings", "/api/bssid",
-                "/api/receiver", "/api/sensing-mode",
+                "/api/receiver", "/api/receiver-mode", "/api/sensing-mode",
+                "/api/receiver-measurements",
+                "/api/receiver-identity",
+                "/api/csi-algorithm",
                 "/api/sensing-test", "/api/motion-thresholds") and
                 not self.engine.control_enabled):
             return self._send(403, b'{"error":"dashboard control is not configured"}')
@@ -193,6 +208,81 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError as exc:
                 return self._send(500, json.dumps({"error": str(exc)}).encode())
             return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/receiver-mode":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("receiver_id"), str) or
+                    not isinstance(payload.get("mode"), str) or
+                    set(payload) != {"receiver_id", "mode"}):
+                return self._send(
+                    400, b'{"error":"body needs receiver_id and mode"}')
+            try:
+                snapshot = self.engine.set_receiver_sensing_mode(
+                    payload["receiver_id"], payload["mode"])
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/receiver-measurements":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("receiver_id"), str) or
+                    type(payload.get("rssi_enabled")) is not bool or
+                    type(payload.get("csi_enabled")) is not bool or
+                    set(payload) != {
+                        "receiver_id", "rssi_enabled", "csi_enabled"}):
+                return self._send(
+                    400, b'{"error":"body needs receiver_id and boolean rssi_enabled/csi_enabled"}')
+            try:
+                snapshot = self.engine.set_receiver_measurements(
+                    payload["receiver_id"], payload["rssi_enabled"],
+                    payload["csi_enabled"])
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/receiver-identity":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("receiver_id"), str) or
+                    isinstance(payload.get("node_id"), bool) or
+                    not isinstance(payload.get("node_id"), int) or
+                    type(payload.get("confirm_continuity")) is not bool or
+                    set(payload) != {
+                        "receiver_id", "node_id", "confirm_continuity"}):
+                return self._send(
+                    400, b'{"error":"body needs receiver_id, integer node_id, and boolean confirm_continuity"}')
+            try:
+                snapshot = self.engine.reconcile_receiver_identity(
+                    payload["receiver_id"], payload["node_id"],
+                    payload["confirm_continuity"])
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
+        if path == "/api/csi-algorithm":
+            if (not isinstance(payload, dict) or
+                    not isinstance(payload.get("receiver_id"), str) or
+                    not isinstance(payload.get("algorithm"), str) or
+                    set(payload) != {"receiver_id", "algorithm"}):
+                return self._send(
+                    400, b'{"error":"body needs receiver_id and algorithm"}')
+            try:
+                snapshot = self.engine.set_csi_algorithm(
+                    payload["receiver_id"], payload["algorithm"])
+            except PermissionError as exc:
+                return self._send(403, json.dumps({"error": str(exc)}).encode())
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode())
+            except OSError as exc:
+                return self._send(500, json.dumps({"error": str(exc)}).encode())
+            return self._send(200, json.dumps(snapshot).encode("utf-8"))
         if path == "/api/sensing-mode":
             if (not isinstance(payload, dict) or
                     not isinstance(payload.get("mode"), str) or
@@ -267,13 +357,13 @@ class _Handler(BaseHTTPRequestHandler):
                 elif (set(payload) == {
                         "receiver_id", "measurement", "attribution_level"} and
                       isinstance(payload.get("receiver_id"), str) and
-                      payload.get("measurement") == "csi" and
+                      payload.get("measurement") in ("csi", "rssi") and
                       payload.get("attribution_level") == "receiver"):
                     snapshot = self.engine.recalibrate_pair(
                         payload["receiver_id"], None, "csi")
                 else:
                     return self._send(
-                        400, b'{"error":"body must be {}, select an RSSI BSSID, identify an RSSI receiver/BSSID/measurement path, or select receiver-level CSI calibration"}')
+                        400, b'{"error":"body must be {}, select an RSSI BSSID, identify a receiver/BSSID/measurement path, or select receiver-level calibration"}')
             except ValueError as exc:
                 return self._send(400, json.dumps({"error": str(exc)}).encode())
             except OSError as exc:
@@ -379,6 +469,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             rows = self.store.signal_history(
                 start, end, points=points, offset=offset, limit=2000)
+            global_hybrid_scores = (
+                self.store.global_hybrid_score_history(
+                    start, end, points=points)
+                if offset == 0 else [])
         except ValueError as exc:
             return self._send(
                 400, json.dumps({"error": str(exc)}).encode("utf-8"))
@@ -386,7 +480,15 @@ class _Handler(BaseHTTPRequestHandler):
         has_more = len(rows) > page_size
         rows = rows[:page_size]
         oldest, newest = self.store.signal_bounds()
-        event_rows = self.store.events_between(start, end) if offset == 0 else []
+        hybrid_oldest, hybrid_newest = (
+            self.store.global_hybrid_score_bounds())
+        oldest_values = [
+            value for value in (oldest, hybrid_oldest) if value is not None]
+        newest_values = [
+            value for value in (newest, hybrid_newest) if value is not None]
+        event_rows = (
+            self.store.graph_events_between(start, end)
+            if offset == 0 else [])
         snapshot = self.engine.get_snapshot()
         sensing_links = snapshot.get("sensing_links", [])
         access_points = snapshot.get("access_points", [])
@@ -394,16 +496,14 @@ class _Handler(BaseHTTPRequestHandler):
         payload = {
             "start": start,
             "end": end,
-            "oldest_ts": oldest,
-            "newest_ts": newest,
+            "oldest_ts": min(oldest_values) if oldest_values else None,
+            "newest_ts": max(newest_values) if newest_values else None,
             "access_points": access_points if offset == 0 else [],
             "receivers": receivers if offset == 0 else [],
             "sensing_links": sensing_links if offset == 0 else [],
             "signals": rows,
-            "events": [
-                {"ts": ts, "kind": kind, "detail": detail}
-                for ts, kind, detail in event_rows
-            ],
+            "global_hybrid_scores": global_hybrid_scores,
+            "events": event_rows,
             "next_offset": offset + page_size if has_more else None,
         }
         return self._send(200, json.dumps(payload).encode("utf-8"))

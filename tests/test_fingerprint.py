@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ravenscope.capture.base import ReceiverMeasurement
 from ravenscope.fingerprint import FingerprintManager
 from ravenscope.store import Store
 
@@ -82,10 +83,10 @@ class FingerprintLifecycleTests(unittest.TestCase):
                      [-70.0] * 35, duration=35)
         movement_a = [-60.0, -50.0] * 33
         movement_b = [-70.0, -68.0] * 33
-        self.capture("Living Room", "MOTION", 1100, movement_a)
-        self.capture("Living Room", "MOTION", 1200, movement_a)
-        self.capture("Kitchen", "MOTION", 1300, movement_b)
-        self.capture("Kitchen", "MOTION", 1400, movement_b)
+        self.capture("Test room B", "MOTION", 1100, movement_a)
+        self.capture("Test room B", "MOTION", 1200, movement_a)
+        self.capture("Test room A", "MOTION", 1300, movement_b)
+        self.capture("Test room A", "MOTION", 1400, movement_b)
 
     def capture_two_receivers(self, room_id, activity, start, values_a,
                               values_b, duration):
@@ -108,28 +109,47 @@ class FingerprintLifecycleTests(unittest.TestCase):
         movement_c = [-65.0, -55.0] * 33
         movement_d = [-45.0, -40.0] * 33
         self.capture_two_receivers(
-            "Living Room", "MOTION", 1100,
+            "Test room B", "MOTION", 1100,
             movement_a, movement_c, 66)
         self.capture_two_receivers(
-            "Living Room", "MOTION", 1200,
+            "Test room B", "MOTION", 1200,
             movement_a, movement_c, 66)
         self.capture_two_receivers(
-            "Kitchen", "MOTION", 1300,
+            "Test room A", "MOTION", 1300,
             movement_b, movement_d, 66)
         self.capture_two_receivers(
-            "Kitchen", "MOTION", 1400,
+            "Test room A", "MOTION", 1400,
             movement_b, movement_d, 66)
 
     def test_labeled_sessions_validate_room_path_without_using_runtime_labels(self):
         self.train_two_rooms()
-        self.assertEqual(self.manager.snapshot()["status"], "Calibrated")
+        status = self.manager.snapshot()
+        self.assertEqual(status["status"], "Calibrated")
+        self.assertEqual(status["rooms"], ["Test room A", "Test room B"])
+        self.assertEqual(
+            {room["room_id"]: room["status"]
+             for room in status["room_fingerprints"]},
+            {"Test room A": "fingerprinted", "Test room B": "fingerprinted"})
+        self.assertTrue(all(
+            room["validated_path_count"] == 1
+            for room in status["room_fingerprints"]))
         result = self.manager.observe(
             [measurement("receiver-a", 1465 + index, value)
              for index, value in enumerate([-60.0, -50.0] * 5)],
             now=1474)
         self.assertEqual(result["decision"], "localized")
-        self.assertEqual(result["room_id"], "Living Room")
+        self.assertEqual(result["room_id"], "Test room B")
         self.assertEqual(result["runtime_path_count"], 1)
+
+    def test_room_status_does_not_call_live_or_empty_data_a_fingerprint(self):
+        initial = self.manager.snapshot()
+        self.assertEqual(initial["rooms"], [])
+        self.assertEqual(initial["room_fingerprints"], [])
+
+        self.capture("whole-home", "EMPTY", 1000, [-70.0] * 35, duration=35)
+        baseline_only = self.manager.snapshot()
+        self.assertEqual(baseline_only["rooms"], [])
+        self.assertEqual(baseline_only["room_fingerprints"], [])
 
     def test_adding_receiver_preserves_validated_subset_and_history(self):
         self.train_two_rooms()
@@ -190,7 +210,7 @@ class FingerprintLifecycleTests(unittest.TestCase):
         timestamp = 1700.123456
         session_id = "immutable-session"
         self.store.start_fingerprint_session(
-            session_id, "Living Room", "MOTION", timestamp - 60)
+            session_id, "Test room B", "MOTION", timestamp - 60)
         feature = {
             "ts": timestamp,
             "receiver_id": "receiver-a",
@@ -217,44 +237,52 @@ class FingerprintLifecycleTests(unittest.TestCase):
 
     def test_incomplete_motion_session_is_preserved_but_not_promoted(self):
         result = self.capture(
-            "Living Room", "MOTION", 1000, [-60.0] * 20, duration=20)
+            "Test room B", "MOTION", 1000, [-60.0] * 20, duration=20)
         self.assertEqual(result["last_session"]["status"], "incomplete")
         self.assertEqual(
             self.store.fingerprint_sessions()[0]["status"], "incomplete")
         self.assertEqual(self.manager.snapshot()["status"], "Needs Calibration")
+        fingerprint = self.manager.snapshot()
+        self.assertEqual(fingerprint["rooms"], [])
+        self.assertEqual(fingerprint["room_fingerprints"][0]["room_id"],
+                         "Test room B")
+        self.assertEqual(
+            fingerprint["room_fingerprints"][0]["status"], "training")
+        self.assertEqual(
+            fingerprint["room_fingerprints"][0]["completed_sessions"], 0)
 
     def test_room_reset_removes_only_that_rooms_sessions_and_features(self):
         self.train_two_rooms()
         before = self.store.fingerprint_feature_rows()
         self.assertTrue(before)
 
-        result = self.manager.reset_room("Living Room")
+        result = self.manager.reset_room("Test room B")
 
         self.assertEqual(result["last_reset"], {
-            "room_id": "Living Room",
+            "room_id": "Test room B",
             "sessions_removed": 2,
             "features_removed": sum(
-                row["room_id"] == "Living Room" for row in before),
+                row["room_id"] == "Test room B" for row in before),
         })
         sessions = self.store.fingerprint_sessions()
         self.assertEqual(
             {row["room_id"] for row in sessions},
-            {"whole-home", "Kitchen"})
+            {"whole-home", "Test room A"})
         self.assertTrue(all(
-            row["room_id"] != "Living Room"
+            row["room_id"] != "Test room B"
             for row in self.store.fingerprint_feature_rows()))
         self.assertEqual(result["status"], "Needs Calibration")
 
     def test_room_reset_rejects_active_capture_for_that_room(self):
         self.manager.start_session(
-            "Living Room", "MOTION", now=1000)
+            "Test room B", "MOTION", now=1000)
 
         with self.assertRaisesRegex(ValueError, "stop the active capture"):
-            self.manager.reset_room("Living Room")
+            self.manager.reset_room("Test room B")
 
         self.assertEqual(
             self.manager.snapshot()["active_session"]["room_id"],
-            "Living Room")
+            "Test room B")
         self.assertEqual(len(self.store.fingerprint_sessions()), 1)
 
     def test_csi_frequency_switch_marks_stale_and_reuses_prior_frequency_training(self):
@@ -277,30 +305,85 @@ class FingerprintLifecycleTests(unittest.TestCase):
                 timestamp = start + index
                 self.manager.observe([measurement(
                     "esp-csi", timestamp, value, signal_type="csi",
-                    frequency_mhz=frequency)], now=timestamp)
+                    frequency_mhz=frequency)], now=timestamp,
+                    measurement_types={"csi"})
             return self.manager.stop_session(now=start + duration)
 
         capture_csi(
             "whole-home", "EMPTY", 1000, [0.05] * 35, 5180, 35)
         room_a = [0.2, 0.25] * 33
         room_b = [0.7, 0.75] * 33
-        capture_csi("Living Room", "MOTION", 1100, room_a, 5180, 66)
-        capture_csi("Living Room", "MOTION", 1200, room_a, 5180, 66)
-        capture_csi("Kitchen", "MOTION", 1300, room_b, 5180, 66)
-        capture_csi("Kitchen", "MOTION", 1400, room_b, 5180, 66)
+        capture_csi("Test room B", "MOTION", 1100, room_a, 5180, 66)
+        capture_csi("Test room B", "MOTION", 1200, room_a, 5180, 66)
+        capture_csi("Test room A", "MOTION", 1300, room_b, 5180, 66)
+        capture_csi("Test room A", "MOTION", 1400, room_b, 5180, 66)
         self.assertEqual(self.manager.snapshot()["status"], "Calibrated")
 
         changed = self.manager.observe([measurement(
             "esp-csi", 1470, None, signal_type="csi",
-            frequency_mhz=5200)], now=1470)
+            frequency_mhz=5200)], now=1470, measurement_types={"csi"})
         self.assertEqual(changed["paths"][0]["status"], "Stale")
         self.assertEqual(changed["paths"][0]["frequency_mhz"], 5200)
 
         returned = self.manager.observe([measurement(
             "esp-csi", 1471, 0.2, signal_type="csi",
-            frequency_mhz=5180)], now=1471)
+            frequency_mhz=5180)], now=1471, measurement_types={"csi"})
         self.assertEqual(returned["paths"][0]["status"], "Calibrated")
         self.assertEqual(returned["paths"][0]["frequency_mhz"], 5180)
+
+    def test_esp32_receiver_rssi_fingerprint_keeps_raw_score_and_identity_separate(self):
+        self.manager.update_topology({
+            "access_points": [],
+            "receivers": [{
+                "id": "esp-rx", "name": "ESP receiver",
+                "type": "esp32_csi", "node_id": 7, "location": "Hall",
+            }],
+            "sensing_links": [{
+                "id": "esp-csi", "receiver": "esp-rx",
+                "measurement": "csi", "enabled": True,
+            }],
+        })
+        self.assertIn(("esp-rx", None, "csi"), self.manager._paths)
+        self.assertIn(("esp-rx", None, "rssi"), self.manager._paths)
+        self.assertIsNone(
+            self.manager._paths[("esp-rx", None, "rssi")]["transmitter_bssid"])
+        self.assertIsNone(
+            self.manager._paths[("esp-rx", None, "rssi")]["access_point_id"])
+
+        measurement_row = {
+            "receiver_id": "esp-rx",
+            "bssid": None,
+            "signal_type": "rssi",
+            "metric": "motion_score",
+            "ts": 1800.0,
+            "value": 0.73,
+            "rssi_dbm": -58,
+            "rssi_baseline_dbm": -64.0,
+            "rssi_deviation_db": 6.0,
+            "quality": 0.8,
+            "connected": True,
+            "fresh": True,
+        }
+        parsed = ReceiverMeasurement.from_mapping(measurement_row)
+        self.assertIsNone(parsed.transmitter_bssid)
+        self.assertEqual(parsed.features["rssi_dbm"], -58)
+        self.assertEqual(parsed.features["motion_score"], 0.73)
+        self.assertEqual(parsed.features["rssi_baseline"], -64.0)
+        self.assertEqual(parsed.features["rssi_deviation_db"], 6.0)
+
+        self.manager.start_session("Hall", "MOTION", now=1800.0)
+        for index in range(61):
+            row = dict(measurement_row, ts=1800.0 + index)
+            self.manager.observe(
+                [row], now=1800.0 + index, measurement_types={"rssi"})
+        self.manager.stop_session(now=1861.0)
+        rows = self.store.fingerprint_feature_rows()
+        features = {row["feature_name"]: row["value"] for row in rows}
+        self.assertEqual(features["rssi_dbm"], -58)
+        self.assertEqual(features["motion_score"], 0.73)
+        self.assertEqual(features["rssi_baseline"], -64.0)
+        self.assertEqual(features["rssi_deviation_db"], 6.0)
+        self.assertEqual({row["transmitter_bssid"] for row in rows}, {""})
 
     def test_selected_technology_filters_paths_and_keeps_receiver_csi_unattributed(self):
         configured = topology()

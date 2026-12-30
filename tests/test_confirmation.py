@@ -94,7 +94,7 @@ class MotionConfirmationTests(unittest.TestCase):
     def test_single_maximum_csi_spike_is_not_enough(self):
         tracker, _settings = self.make_tracker(duration=3.0)
         self.feed_scores(
-            tracker, "csi", "node7", [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+            tracker, "csi", "test-esp32", [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
 
         snapshot = tracker.snapshot(raw_motion=True, now=2.4)
         self.assertFalse(snapshot["confirmed"])
@@ -105,7 +105,7 @@ class MotionConfirmationTests(unittest.TestCase):
         tracker, _settings = self.make_tracker(
             duration=3.0, sensitivity="high")
         self.feed_scores(
-            tracker, "csi", "node7",
+            tracker, "csi", "test-esp32",
             [0.0, 0.7, 0.0, 0.7, 0.0, 0.7])
 
         snapshot = tracker.snapshot(raw_motion=True, now=2.0)
@@ -126,7 +126,7 @@ class MotionConfirmationTests(unittest.TestCase):
         for index, score in enumerate(scores):
             timestamp = index * 0.4
             tracker.observe(
-                "csi", "node7", timestamp, score, True, threshold,
+                "csi", "test-esp32", timestamp, score, True, threshold,
                 now=timestamp)
 
         snapshot = tracker.snapshot(raw_motion=True, now=1.2)
@@ -151,7 +151,7 @@ class MotionConfirmationTests(unittest.TestCase):
 
     def test_sustained_csi_motion_confirms_without_changing_its_cutoff(self):
         tracker, settings = self.make_tracker(duration=3.0, sensitivity="high")
-        self.feed_scores(tracker, "csi", "node7", [0.45] * 6)
+        self.feed_scores(tracker, "csi", "test-esp32", [0.45] * 6)
 
         snapshot = tracker.snapshot(raw_motion=True, now=2.0)
         path = snapshot["sensors"]["csi"]["paths"][0]
@@ -163,7 +163,7 @@ class MotionConfirmationTests(unittest.TestCase):
         tracker, _settings = self.make_tracker(
             duration=3.0, sensitivity="high")
         self.feed_scores(
-            tracker, "csi", "node7",
+            tracker, "csi", "test-esp32",
             [0.0, 0.7, 0.0, 0.0, 0.7, 0.0, 0.0, 0.7])
 
         snapshot = tracker.snapshot(raw_motion=True, now=2.8)
@@ -174,14 +174,14 @@ class MotionConfirmationTests(unittest.TestCase):
         tracker, _settings = self.make_tracker(
             duration=3.0, sensitivity="high")
         self.feed_scores(
-            tracker, "csi", "node7",
+            tracker, "csi", "test-esp32",
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         self.assertFalse(tracker.snapshot(now=3.2)["confirmed"])
 
         noisy, _settings = self.make_tracker(
             duration=3.0, sensitivity="high")
         self.feed_scores(
-            noisy, "csi", "node7",
+            noisy, "csi", "test-esp32",
             [0.0, 0.18, 0.04, 0.0, 0.12, 0.0, 0.16, 0.02, 0.05])
         snapshot = noisy.snapshot(raw_motion=True, now=3.2)
         self.assertFalse(snapshot["confirmed"])
@@ -192,7 +192,7 @@ class MotionConfirmationTests(unittest.TestCase):
         tracker, _settings = self.make_tracker(
             duration=3.0, sensitivity="high")
         self.feed_scores(
-            tracker, "csi", "node7",
+            tracker, "csi", "test-esp32",
             [0.7, 0.7, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0])
         snapshot = tracker.snapshot(raw_motion=True, now=2.8)
         self.assertFalse(snapshot["confirmed"])
@@ -201,7 +201,7 @@ class MotionConfirmationTests(unittest.TestCase):
 
         stale, _settings = self.make_tracker(
             duration=3.0, sensitivity="high")
-        self.feed_scores(stale, "csi", "node7", [0.7, 0.7, 0.7])
+        self.feed_scores(stale, "csi", "test-esp32", [0.7, 0.7, 0.7])
         snapshot = stale.snapshot(raw_motion=True, now=2.0)
         self.assertFalse(snapshot["confirmed"])
         self.assertEqual(
@@ -221,7 +221,7 @@ class MotionConfirmationTests(unittest.TestCase):
                 "rssi", "ap", timestamp, rssi_score, True, 0.10,
                 now=timestamp)
             tracker.observe(
-                "csi", "node7", timestamp, csi_score, True, 0.10,
+                "csi", "test-esp32", timestamp, csi_score, True, 0.10,
                 now=timestamp)
 
         hybrid = tracker.snapshot(
@@ -241,7 +241,7 @@ class MotionConfirmationTests(unittest.TestCase):
             tracker.observe(
                 "rssi", "ap", timestamp, 0.5, True, 0.10, now=timestamp)
             tracker.observe(
-                "csi", "node7", timestamp,
+                "csi", "test-esp32", timestamp,
                 1.0 if index == 2 else 0.0,
                 True, 0.10, now=timestamp)
 

@@ -6,6 +6,7 @@ import ctypes
 import errno
 import io
 import json
+import math
 import os
 import sqlite3
 import struct
@@ -18,7 +19,11 @@ from unittest import mock
 from ravenscope.cli import main as cli_main
 from ravenscope.capture import CaptureBackend, Sample, select_backend
 from ravenscope.capture.base import NoRssiBackend
-from ravenscope.capture.csi import CsiObservation, CsiUdpBackend
+from ravenscope.capture.csi import (
+    CsiIqCapture, CsiObservation, CsiUdpBackend,
+    RuViewReferenceProcessor,
+)
+from ravenscope.csi_replay import compare_capture
 from ravenscope.capture.linux import LinuxBackend, _iw_scan_observations
 from ravenscope.capture.macos import MacOSBackend
 from ravenscope.capture.windows import (
@@ -36,6 +41,7 @@ from ravenscope.capture.windows import (
     _WLAN_INTF_OPCODE_CURRENT_CONNECTION,
     _WLAN_INTF_OPCODE_RSSI,
 )
+from ravenscope.confirmation import ConfirmationSettings
 from ravenscope.control import (
     AlarmSettingsStore, ArmStateStore, BssidSettingsStore,
     ReceiverSettingsStore, SensingSettingsStore,
@@ -142,7 +148,7 @@ class _FakeWlanApi:
                 return _ERROR_ACCESS_DENIED
             conn = _WLAN_CONNECTION_ATTRIBUTES()
             conn.isState = _WLAN_INTERFACE_STATE_CONNECTED
-            _fill_ssid(conn.wlanAssociationAttributes.dot11Ssid, "HomeWiFi")
+            _fill_ssid(conn.wlanAssociationAttributes.dot11Ssid, "example-net")
             for i, b in enumerate((0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33)):
                 conn.wlanAssociationAttributes.dot11Bssid[i] = b
             conn.wlanAssociationAttributes.wlanSignalQuality = 88
@@ -177,7 +183,7 @@ class _FakeWlanApi:
         bss.dwNumberOfItems = 2
 
         # Entry 0: connected AP (stale BSS cache value -60, should not override live -54)
-        _fill_ssid(bss.entries[0].dot11Ssid, "HomeWiFi")
+        _fill_ssid(bss.entries[0].dot11Ssid, "example-net")
         for i, b in enumerate((0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33)):
             bss.entries[0].dot11Bssid[i] = b
         bss.entries[0].lRssi = -60
@@ -288,7 +294,7 @@ SSID 2 : Sasiad:5G
 class LinuxAndBackendSelectionTests(unittest.TestCase):
     def test_nmcli_parses_leading_space_neighbors_and_colon_ssids(self):
         sample_nmcli = "\n".join([
-            "*:80:My:Office:5G:00:00:5E:00:53:01",
+            "*:80:My:example-net:5G:00:00:5E:00:53:01",
             " :62:neighbour-1:00:00:5e:00:53:02",
             " :44:neighbour-2:00:00:5E:00:53:03",
         ])
@@ -301,7 +307,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
         self.assertIsNotNone(s)
         self.assertEqual(s.primary, "00:00:5E:00:53:01")
         self.assertEqual(len(s.links), 3)
-        self.assertEqual(s.ssids["00:00:5E:00:53:01"], "My:Office:5G")
+        self.assertEqual(s.ssids["00:00:5E:00:53:01"], "My:example-net:5G")
         self.assertIn("00:00:5E:00:53:02", s.links)
         self.assertIn("00:00:5E:00:53:03", s.links)
         self.assertEqual(
@@ -309,7 +315,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
 
     def test_nmcli_rssi_uses_kernel_source_age_and_is_labeled_as_proxy(self):
         bssid = "00:00:5E:00:53:01"
-        nmcli = f"*:80:HomeWiFi:{bssid}\n"
+        nmcli = f"*:80:example-net:{bssid}\n"
         scan_dump = f"""BSS {bssid}(on wlan0)
 \tfreq: 2412
 \tsignal: -62.00 dBm
@@ -374,14 +380,14 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
 
     def test_linux_allow_ssid_keeps_multiple_exact_matches_and_ignores_bssid(self):
         sample_nmcli = "\n".join([
-            "*:80:HomeWiFi:00:00:5E:00:53:01",
-            " :72:Office-5G:00:00:5E:00:53:02",
+            "*:80:example-net:00:00:5E:00:53:01",
+            " :72:example-net-5g:00:00:5E:00:53:02",
             " :60:Neighbor:00:00:5E:00:53:03",
-            " :55:HomeWiFi:00:00:5E:00:53:04",
-            " :50:homewifi:00:00:5E:00:53:05",
+            " :55:example-net:00:00:5E:00:53:04",
+            " :50:example-guest:00:00:5E:00:53:05",
         ])
         b = LinuxBackend(
-            allow_ssids=["HomeWiFi", "Office-5G"],
+            allow_ssids=["example-net", "example-net-5g"],
             ignore_bssids=["00:00:5E:00:53:04"],
         )
         b._mode = "nmcli"
@@ -394,17 +400,17 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
             "00:00:5E:00:53:02",
         })
         self.assertEqual(s.ssids, {
-            "00:00:5E:00:53:01": "HomeWiFi",
-            "00:00:5E:00:53:02": "Office-5G",
+            "00:00:5E:00:53:01": "example-net",
+            "00:00:5E:00:53:02": "example-net-5g",
         })
 
     def test_linux_allow_ssid_excludes_missing_and_hidden_names(self):
         sample_nmcli = "\n".join([
-            "*:80:HomeWiFi:00:00:5E:00:53:01",
+            "*:80:example-net:00:00:5E:00:53:01",
             " :70::00:00:5E:00:53:02",
             " :60:--:00:00:5E:00:53:03",
         ])
-        b = LinuxBackend(allow_ssids=["HomeWiFi", "--"])
+        b = LinuxBackend(allow_ssids=["example-net", "--"])
         b._mode = "nmcli"
         with mock.patch("ravenscope.capture.linux._run", return_value=sample_nmcli):
             s = b.read()
@@ -418,7 +424,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
         signal: -61 dBm
 """
         nmcli_disallowed = ":60:Neighbor:00:00:5E:00:53:03"
-        b = LinuxBackend(allow_ssids=["HomeWiFi"])
+        b = LinuxBackend(allow_ssids=["example-net"])
         b._mode = "nmcli"
         with mock.patch("ravenscope.capture.linux._run",
                         side_effect=[nmcli_disallowed, iw_neighbor]), \
@@ -439,7 +445,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(
                     cli_main([
-                        "--allow-ssid", "HomeWiFi", "--allow-ssid", "Office-5G",
+                        "--allow-ssid", "example-net", "--allow-ssid", "example-net-5g",
                         "--allow-bssid", "aa:bb:cc:dd:ee:01",
                         "--allow-bssid", "AA:BB:CC:DD:EE:02",
                         "--strict-own-network",
@@ -447,7 +453,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
                     2,
                 )
         self.assertEqual(select.call_args.kwargs["allow_ssids"],
-                         ["HomeWiFi", "Office-5G"])
+                         ["example-net", "example-net-5g"])
         self.assertEqual(select.call_args.kwargs["allow_bssids"], [
             "AA:BB:CC:DD:EE:01",
             "AA:BB:CC:DD:EE:02",
@@ -480,38 +486,38 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
         ap_24_first = "AA:BB:CC:DD:EE:01"
         ap_24_best = "AA:BB:CC:DD:EE:02"
         ap_5 = "AA:BB:CC:DD:EE:03"
-        office_24 = "AA:BB:CC:DD:EE:05"
+        ap_b_24 = "AA:BB:CC:DD:EE:05"
         ap_6 = "AA:BB:CC:DD:EE:06"
         sample_nmcli = "\n".join([
             f"*:80:2412 MHz:{ap_24_first}",
             f" :95:2437 MHz:{ap_24_best}",
             f" :75:5180 MHz:{ap_5}",
             f" :99:2412 MHz:AA:BB:CC:DD:EE:04",  # unauthorized neighbor
-            f" :60:2462 MHz:{office_24}",
+            f" :60:2462 MHz:{ap_b_24}",
             f" :90:5975 MHz:{ap_6}",  # authorized but unsupported 6 GHz
         ])
         backend = LinuxBackend(access_points={
-            "Living room": [ap_24_first, ap_24_best, ap_5, ap_6],
-            "Office": [office_24],
+            "Test room B": [ap_24_first, ap_24_best, ap_5, ap_6],
+            "AP B": [ap_b_24],
         })
         backend._mode = "nmcli"
         with mock.patch("ravenscope.capture.linux._run",
                         return_value=sample_nmcli) as run:
             sample = backend.read()
 
-        self.assertEqual(set(sample.links), {ap_24_best, ap_5, office_24})
+        self.assertEqual(set(sample.links), {ap_24_best, ap_5, ap_b_24})
         self.assertEqual(sample.physical_aps, {
-            ap_24_best: "Living room",
-            ap_5: "Living room",
-            office_24: "Office",
+            ap_24_best: "Test room B",
+            ap_5: "Test room B",
+            ap_b_24: "AP B",
         })
         self.assertEqual(sample.bands, {
             ap_24_best: "2.4 GHz",
             ap_5: "5 GHz",
-            office_24: "2.4 GHz",
+            ap_b_24: "2.4 GHz",
         })
         self.assertEqual(sample.ap_locations, {
-            ap_24_best: "", ap_5: "", office_24: "",
+            ap_24_best: "", ap_5: "", ap_b_24: "",
         })
         self.assertEqual(sample.ssids, {})
         self.assertEqual(
@@ -531,7 +537,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
                 engine._process(sample, calibrating=True)
                 self.assertEqual(
                     {link["physical_ap"] for link in engine.get_snapshot()["links"]},
-                    {"Living room", "Office"},
+                    {"Test room B", "AP B"},
                 )
                 with store._lock:
                     logged_links = store._conn.execute(
@@ -576,7 +582,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
     def test_strict_linux_reads_only_allowlisted_association_without_scanning(self):
         allowed_bssid = "AA:BB:CC:DD:EE:01"
         output = """Connected to aa:bb:cc:dd:ee:01 (on wlan0)
-\tSSID: HomeWiFi
+\tSSID: example-net
 \tfreq: 5180
 \tsignal: -52 dBm
 """
@@ -593,7 +599,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
         self.assertTrue(b.strict_own_network)
         self.assertEqual(run.call_args.args[0], ["iw", "dev", "wlan0", "link"])
         self.assertEqual(set(sample.links), {allowed_bssid})
-        self.assertEqual(sample.ssids, {allowed_bssid: "HomeWiFi"})
+        self.assertEqual(sample.ssids, {allowed_bssid: "example-net"})
 
     def test_strict_linux_fails_closed_for_bad_or_unallowed_associations(self):
         b = LinuxBackend(
@@ -606,7 +612,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
             "\tsignal: -60 dBm\n",
             "Connected to AA:BB:CC:DD:EE:GG (on wlan0)\n\tSSID: Bad\n"
             "\tsignal: -60 dBm\n",
-            "Connected to AA:BB:CC:DD:EE:01 (on wlan0)\n\tSSID: HomeWiFi\n",
+            "Connected to AA:BB:CC:DD:EE:01 (on wlan0)\n\tSSID: example-net\n",
         ]
         with mock.patch.object(b, "_iface", return_value="wlan0"):
             for output in invalid_outputs:
@@ -673,7 +679,7 @@ class TopologyAndCsiTests(unittest.TestCase):
 access_points:
   - id: ap-one
     name: AP one
-    location: Study
+    location: Test room C
     bssids:
       - "02:00:00:00:00:01"
       - "02:00:00:00:00:02"
@@ -681,7 +687,7 @@ receivers:
   - id: laptop
     name: Linux laptop
     type: linux_wifi
-    location: Study
+    location: Test room C
     interface: wlan0
   - id: esp-a
     name: ESP receiver A
@@ -702,17 +708,61 @@ sensing_links:
     receiver: esp-a
     measurement: csi
     enabled: true
+  - id: esp-rssi
+    receiver: esp-a
+    measurement: rssi
+    enabled: true
 """
 
     @staticmethod
-    def _frame(node_id=7, sequence=1, flags=0):
+    def _frame(node_id=7, sequence=1, flags=0, ppdu_type=0,
+               frequency_mhz=2437, value_shift=0, antennas=1,
+               subcarriers=32, phase_offset=0.0, phase_slope=0.0,
+               phase_bump=0.0):
         values = []
-        for index in range(32):
-            values.extend((20 + (index % 7), -12 + (index % 5)))
+        for index in range(antennas * subcarriers):
+            in_phase = 20 + (index % 7) + value_shift
+            quadrature = -12 + (index % 5)
+            amplitude = math.hypot(in_phase, quadrature)
+            phase = (
+                math.atan2(quadrature, in_phase) + phase_offset +
+                phase_slope * index +
+                (phase_bump if index % subcarriers >= subcarriers // 2 else 0))
+            values.extend((
+                round(amplitude * math.cos(phase)),
+                round(amplitude * math.sin(phase))))
         header = struct.pack(
-            "<IBBHIIbbBB", 0xC5110001, node_id, 1, 32,
-            2437, sequence, -45, -95, 0, flags)
-        return header + struct.pack("<64b", *values)
+            "<IBBHIIbbBB", 0xC5110001, node_id, antennas, subcarriers,
+            frequency_mhz, sequence, -45, -95, ppdu_type, flags)
+        return header + struct.pack(f"<{len(values)}b", *values)
+
+    @staticmethod
+    def _observation(measurements):
+        return CsiObservation(
+            configured=True, connected=True, fresh=True, calibrated=True,
+            calibration_state="ready", signal_quality=0.8,
+            motion_score=0.3, sample_age=0.0, node_count=len(measurements),
+            subcarriers=32, accepted_frames=len(measurements),
+            measurements=measurements)
+
+    @staticmethod
+    def _adr018_measurement(node_id, sample_time, rssi_dbm=-55, **overrides):
+        row = {
+            "node_id": node_id,
+            "connected": True,
+            "fresh": True,
+            "calibrated": True,
+            "motion_score": 0.3,
+            "signal_quality": 0.8,
+            "sample_age": 0.0,
+            "sample_time": sample_time,
+            "rssi_dbm": rssi_dbm,
+            "noise_floor_dbm": -94,
+            "frequency_mhz": 2437,
+            "subcarriers": 32,
+        }
+        row.update(overrides)
+        return row
 
     def _write(self, path, body=None):
         with open(path, "w", encoding="utf-8") as stream:
@@ -721,7 +771,33 @@ sensing_links:
     def test_topology_keeps_transmitters_receivers_and_policies_independent(self):
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "topology.yaml")
-            self._write(path)
+            body = self.TOPOLOGY.replace(
+                "sensing_links:\n",
+                "  - id: esp-b\n"
+                "    name: ESP receiver B\n"
+                "    type: esp32_csi\n"
+                "    location: Test room A\n"
+                "    node_id: 8\n"
+                "    allowed_sources:\n"
+                '      - "192.0.2.11/32"\n'
+                '    bind_address: "0.0.0.0"\n'
+                "    port: 5005\n"
+                "    calibration_seconds: 0\n"
+                "sensing_links:\n")
+            body = body.replace(
+                "  - id: esp-csi\n"
+                "    receiver: esp-a\n"
+                "    measurement: csi\n"
+                "    enabled: true\n",
+                "  - id: esp-csi\n"
+                "    receiver: esp-a\n"
+                "    measurement: csi\n"
+                "    enabled: true\n"
+                "  - id: esp-csi-b\n"
+                "    receiver: esp-b\n"
+                "    measurement: csi\n"
+                "    enabled: true\n")
+            self._write(path, body)
             config = load_topology(path)
             self.assertEqual([ap["id"] for ap in config["access_points"]], ["ap-one"])
             self.assertEqual(config["receivers"][1]["node_id"], 7)
@@ -735,7 +811,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Study\n'
+            '    location: Test room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -744,7 +820,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Study\n"
+            "    location: Test room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -764,13 +840,13 @@ sensing_links:
             '        channel: 44\n', 1).replace(
                 '      - "02:00:00:00:00:02"\n',
                 '      - bssid: "02:00:00:00:00:02"\n'
-                '        label: "Study west"\n', 1)
+                '        label: "Test room C west"\n', 1)
         config = load_topology_from_text(body)
         metadata = config["access_points"][0]["bssid_metadata"]
         self.assertEqual(metadata[self.BSSID_A], {
             "band": "5 GHz", "channel": 44,
         })
-        self.assertEqual(metadata[self.BSSID_B], {"label": "Study west"})
+        self.assertEqual(metadata[self.BSSID_B], {"label": "Test room C west"})
         snapshot_ap = SensingEngine(
             select_backend("simulate"), topology_config=config
         ).get_snapshot()["access_points"][0]
@@ -853,6 +929,7 @@ sensing_links:
         self.assertIn(
             ("laptop-b", self.BSSID_A, "rssi"),
             engine._authorized_measurement_routes())
+        self.assertIsNone(rows[0]["motion_score"])
 
     def test_dashboard_receiver_and_bssid_controls_persist_and_apply(self):
         class FakeBackend:
@@ -936,7 +1013,7 @@ sensing_links:
             "  - id: laptop-b\n"
             "    name: Linux receiver B\n"
             "    type: linux_wifi\n"
-            "    location: Office\n"
+            "    location: Test area B\n"
             "    interface: wlan1\n"
             "  - id: esp-a\n")
         topology = topology.replace(
@@ -1057,6 +1134,53 @@ sensing_links:
             self.assertIn((7, 0.2), restarted_csi.restored)
             self.assertNotIn((7, 0.1), restarted_csi.restored)
 
+    def test_measurement_toggles_retain_independent_calibration_records(self):
+        config = load_topology_from_text(self.TOPOLOGY)
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            history = Store(os.path.join(td, "history.db"))
+            settings.save_calibration(
+                "esp-a", None, "csi", 0.2, 0.1)
+            settings.save_calibration(
+                "esp-a", None, "rssi", -55.0, 2.0)
+            history.log_signal_measurements([{
+                "ts": 1000.0,
+                "receiver_id": "esp-a",
+                "receiver_name": "ESP receiver A",
+                "receiver_location": "Hall",
+                "signal_type": "csi",
+                "value": 0.2,
+                "baseline": None,
+                "quality": 0.8,
+                "metric": "motion_score",
+                "unit": "score (0–1)",
+                "link_id": "esp-a|receiver-level|csi",
+            }], [("esp-a", None, "csi")])
+            history_before = history.signal_history(999, 1001)
+            engine = SensingEngine(
+                NoRssiBackend(), store=history, topology_config=config,
+                sensing_settings_store=settings, control_enabled=True)
+            try:
+                before = settings.load()["calibrations"]
+                engine.set_receiver_measurements(
+                    "esp-a", rssi_enabled=False, csi_enabled=False)
+                self.assertEqual(settings.load()["calibrations"], before)
+                self.assertEqual(
+                    history.signal_history(999, 1001), history_before)
+                self.assertFalse(engine._receiver_rssi_enabled("esp-a"))
+                self.assertFalse(engine._receiver_csi_enabled("esp-a"))
+                engine.set_receiver_measurements(
+                    "esp-a", rssi_enabled=True, csi_enabled=True)
+                self.assertEqual(settings.load()["calibrations"], before)
+                self.assertEqual(
+                    history.signal_history(999, 1001), history_before)
+                self.assertTrue(engine._receiver_rssi_enabled("esp-a"))
+                self.assertTrue(engine._receiver_csi_enabled("esp-a"))
+            finally:
+                engine.stop()
+                history.close()
+
     def test_sensor_availability_is_independent_of_detection_mode(self):
         class FakeBackend:
             name = "fake"
@@ -1090,7 +1214,8 @@ sensing_links:
                 engine.set_sensing_mode(mode)
                 disabled = engine.set_receiver_enabled(receiver_id, False)
                 self.assertEqual(disabled["configured_sensing_mode"], mode)
-                self.assertFalse(engine._configured_technology_state()[technology])
+                self.assertFalse(
+                    engine._configured_technology_state()[technology])
                 self.assertIsNone(disabled["active_technology"])
                 link = next(
                     row for row in disabled["sensing_links"]
@@ -1260,7 +1385,7 @@ sensing_links:
             engine._process(sample, calibrating=True)
             self.assertEqual(engine.get_snapshot()["n_links"], 1)
 
-    def test_topology_rejects_unknown_receiver_duplicate_node_and_wrong_capability(self):
+    def test_topology_rejects_bad_routes_and_defers_duplicate_runtime_ids(self):
         wrong_receiver = self.TOPOLOGY.replace("receiver: esp-a", "receiver: absent")
         wrong_capability = self.TOPOLOGY.replace("measurement: csi", "measurement: rssi")
         unknown_field = self.TOPOLOGY.replace(
@@ -1276,12 +1401,20 @@ sensing_links:
             "    allowed_sources:\n"
             '      - "192.0.2.11/32"\n'
             "sensing_links:", 1)
-        for body in (wrong_receiver, wrong_capability, unknown_field, duplicate_node):
+        for body in (wrong_receiver, wrong_capability, unknown_field):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as td:
                 path = os.path.join(td, "invalid.yaml")
                 self._write(path, body)
                 with self.assertRaises(ValueError):
                     load_topology(path)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "duplicate-runtime-id.yaml")
+            self._write(path, duplicate_node)
+            config = load_topology(path)
+            self.assertEqual(
+                [receiver.get("node_id") for receiver in config["receivers"]
+                 if receiver["type"] == "esp32_csi"],
+                [7, 7])
 
     def test_save_topology_round_trips_and_preserves_file_mode(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1312,6 +1445,350 @@ sensing_links:
             ("laptop", self.BSSID_B, "rssi"),
             ("esp-a", None, "csi"),
         })
+
+    def test_linux_rssi_score_persists_separately_from_physical_value(self):
+        config = load_topology_from_text(self.TOPOLOGY)
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "linux-score.db"))
+            engine = SensingEngine(
+                select_backend("simulate"), store=store,
+                topology_config=config, calibrate_seconds=0)
+            now = time.time()
+            sample = Sample(ts=now, links={self.BSSID_A: -55.0})
+            try:
+                engine._process(
+                    sample, calibrating=False, sensing_mode="csi",
+                    per_radio_calibration=True, advance_state=False)
+                processor = engine.procs[self.BSSID_A]
+                self.assertIn(self.BSSID_A, engine._rssi_calibrated)
+                self.assertEqual(processor.stats.energy, 0.0)
+
+                processor.stats.energy = 0.37
+                second = Sample(
+                    ts=now + 1, links={self.BSSID_A: -54.0})
+                rows = engine._persist_rssi_signals(second)
+                self.assertEqual(rows[0]["value"], -54.0)
+                self.assertAlmostEqual(rows[0]["motion_score"], 0.37)
+                stale = engine._persist_rssi_signals(
+                    Sample(ts=now + 2, links={self.BSSID_A: -53.0}),
+                    statuses={self.BSSID_A: {"fresh": False}})
+                self.assertIsNone(stale[0]["motion_score"])
+
+                with store._lock:
+                    saved = store._conn.execute(
+                        "SELECT value,motion_score,metric,unit "
+                        "FROM signal_link_samples ORDER BY ts").fetchall()
+                self.assertEqual(saved[0], (-55.0, 0.0, "rssi", "dBm"))
+                self.assertEqual(saved[1], (-54.0, 0.37, "rssi", "dBm"))
+                history = store.signal_history(now - 1, now + 2, points=10)
+                self.assertEqual(
+                    [row["motion_score"] for row in history], [0.0, 0.37])
+                self.assertEqual(
+                    [row["min_motion_score"] for row in history], [0.0, 0.37])
+                self.assertEqual(
+                    [row["value"] for row in history], [-55.0, -54.0])
+                invalid_score = {
+                    "ts": now + 2, "link_id": f"laptop|{self.BSSID_A}|rssi",
+                    "access_point_id": "ap-one", "bssid": self.BSSID_A,
+                    "receiver_id": "laptop", "receiver_name": "Linux laptop",
+                    "receiver_location": "Test room C", "signal_type": "rssi",
+                    "value": -53.0, "motion_score": 1.01, "metric": "rssi",
+                    "unit": "dBm",
+                }
+                self.assertEqual(
+                    store.log_signal_measurements(
+                        [invalid_score],
+                        [("laptop", self.BSSID_A, "rssi")]), 0)
+            finally:
+                store.close()
+
+    def test_esp32_history_is_persisted_in_every_detection_mode(self):
+        config = load_topology_from_text(self.TOPOLOGY)
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "independent-measurements.db"))
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            settings.save_receiver_measurements(
+                "esp-a", rssi_enabled=True, csi_enabled=True)
+            engine = SensingEngine(
+                NoRssiBackend(), store=store, topology_config=config,
+                sensing_settings_store=settings, control_enabled=True,
+                calibrate_seconds=0)
+            base_mono = time.monotonic() - 10.0
+            expected_times = []
+
+            for index, mode in enumerate(("rssi", "csi", "hybrid")):
+                with self.subTest(mode=mode):
+                    engine.set_sensing_mode(mode)
+                    sample_time = base_mono + index * 2.0
+                    observation = self._observation([
+                        self._adr018_measurement(
+                            7, sample_time,
+                            rssi_dbm=(-55, -60, -58)[index])
+                    ])
+                    wall_now = time.time()
+                    expected_times.append(
+                        wall_now + sample_time - time.monotonic())
+                    csi_rows = engine._persist_csi_signals(
+                        observation, wall_now)
+                    rssi_rows = engine._persist_receiver_rssi_signals(
+                        observation, wall_now)
+                    self.assertEqual(len(csi_rows), 1)
+                    self.assertEqual(len(rssi_rows), 1)
+                    self.assertEqual(csi_rows[0]["signal_type"], "csi")
+                    self.assertEqual(rssi_rows[0]["signal_type"], "rssi")
+
+            with store._lock:
+                persisted = store._conn.execute(
+                    "SELECT receiver_id,signal_type,COUNT(*) "
+                    "FROM signal_link_samples GROUP BY receiver_id,signal_type "
+                    "ORDER BY receiver_id,signal_type").fetchall()
+                rssi_fields = store._conn.execute(
+                    "SELECT ts,rssi_dbm,rssi_baseline_dbm,"
+                    "rssi_deviation_db,value FROM signal_link_samples "
+                    "WHERE receiver_id='esp-a' AND signal_type='rssi' "
+                    "ORDER BY ts").fetchall()
+                csi_times = store._conn.execute(
+                    "SELECT ts FROM signal_link_samples "
+                    "WHERE receiver_id='esp-a' AND signal_type='csi' "
+                    "ORDER BY ts").fetchall()
+            self.assertEqual(persisted, [
+                ("esp-a", "csi", 3),
+                ("esp-a", "rssi", 3),
+            ])
+            for rows in (rssi_fields, csi_times):
+                for row, expected in zip(rows, expected_times):
+                    self.assertAlmostEqual(row[0], expected, delta=0.1)
+            self.assertEqual(len(rssi_fields), 3)
+            for _ts, rssi_dbm, baseline, deviation, score in rssi_fields:
+                self.assertIsNotNone(baseline)
+                self.assertAlmostEqual(deviation, rssi_dbm - baseline)
+                self.assertIsNotNone(score)
+                self.assertTrue(math.isfinite(score))
+
+            start, end = time.time() - 12, time.time() + 1
+            history = store.signal_history(start, end, points=1200)
+            history_counts = {}
+            for row in history:
+                key = (row["receiver_id"], row["signal_type"])
+                history_counts[key] = history_counts.get(key, 0) + 1
+            self.assertEqual(history_counts, {
+                ("esp-a", "csi"): 3,
+                ("esp-a", "rssi"): 3,
+            })
+            for row in history:
+                self.assertAlmostEqual(row["motion_score"], row["value"])
+            store.close()
+
+    def test_linux_rssi_and_esp32_measurements_persist_in_csi_mode(self):
+        config = load_topology_from_text(self.TOPOLOGY)
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "mixed-receivers.db"))
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            settings.save_mode("csi", "CSI_FIRST")
+            settings.save_receiver_measurements(
+                "esp-a", rssi_enabled=True, csi_enabled=True)
+            engine = SensingEngine(
+                NoRssiBackend(), store=store, topology_config=config,
+                sensing_settings_store=settings, control_enabled=True,
+                calibrate_seconds=0)
+            wall_now = time.time()
+            sample = Sample(
+                ts=wall_now, links={self.BSSID_A: -54.0},
+                ssids={self.BSSID_A: "AP one"})
+            engine._process(
+                sample, calibrating=True, publish=False,
+                sensing_mode="csi", per_radio_calibration=True)
+
+            observation = self._observation([
+                self._adr018_measurement(
+                    7, time.monotonic(), rssi_dbm=-57)
+            ])
+            engine._persist_csi_signals(observation, time.time())
+            engine._persist_receiver_rssi_signals(observation, time.time())
+
+            with store._lock:
+                counts = store._conn.execute(
+                    "SELECT receiver_id,signal_type,COUNT(*) "
+                    "FROM signal_link_samples GROUP BY receiver_id,signal_type "
+                    "ORDER BY receiver_id,signal_type").fetchall()
+            self.assertEqual(counts, [
+                ("esp-a", "csi", 1),
+                ("esp-a", "rssi", 1),
+                ("laptop", "rssi", 1),
+            ])
+            self.assertEqual(engine._requested_mode(), "csi")
+            self.assertTrue(engine._receiver_rssi_enabled("esp-a"))
+            self.assertTrue(engine._receiver_csi_enabled("esp-a"))
+            store.close()
+
+    def test_history_persistence_does_not_change_detection_output(self):
+        config = load_topology_from_text(self.TOPOLOGY)
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "detection-comparison.db"))
+            engines = (
+                SensingEngine(
+                    NoRssiBackend(), store=store, topology_config=config,
+                    calibrate_seconds=0),
+                SensingEngine(
+                    NoRssiBackend(), topology_config=config,
+                    calibrate_seconds=0),
+            )
+            sample = Sample(
+                ts=time.time(),
+                links={self.BSSID_A: -55.0, self.BSSID_B: -58.0},
+                ssids={self.BSSID_A: "AP one", self.BSSID_B: "AP one"})
+
+            for engine in engines:
+                engine._process(
+                    sample, calibrating=True, sensing_mode="csi",
+                    per_radio_calibration=True)
+
+            snapshots = [engine.get_snapshot() for engine in engines]
+            for key in (
+                    "energy", "z", "state", "sensing_mode", "mode_status",
+                    "active_technology", "calibrating"):
+                self.assertEqual(snapshots[0][key], snapshots[1][key])
+            store.close()
+
+    def test_multiple_esp_routes_respect_disabled_and_invalid_observations(self):
+        config = load_topology_from_text(self.TOPOLOGY)
+        config["receivers"].append({
+            "id": "esp-b",
+            "name": "ESP receiver B",
+            "type": "esp32_csi",
+            "location": "Test room A",
+            "node_id": 8,
+            "allowed_sources": ["192.0.2.11/32"],
+            "bind_address": "0.0.0.0",
+            "port": 5006,
+            "calibration_seconds": 0,
+        })
+        config["sensing_links"].append({
+            "id": "esp-b-csi", "receiver": "esp-b",
+            "measurement": "csi", "enabled": True,
+        })
+        config["sensing_links"].append({
+            "id": "esp-b-rssi", "receiver": "esp-b",
+            "measurement": "rssi", "enabled": True,
+        })
+
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "multiple-esp.db"))
+            settings = SensingSettingsStore(
+                os.path.join(td, "multiple-esp-settings.json"))
+            settings.save_receiver_measurements(
+                "esp-a", rssi_enabled=True, csi_enabled=True)
+            settings.save_receiver_measurements(
+                "esp-b", rssi_enabled=True, csi_enabled=True)
+            base_mono = time.monotonic() - 10
+            active_engine = SensingEngine(
+                NoRssiBackend(), store=store, topology_config=config,
+                sensing_settings_store=settings, calibrate_seconds=0)
+            observation = self._observation([
+                self._adr018_measurement(7, base_mono, rssi_dbm=-55),
+                self._adr018_measurement(8, base_mono, rssi_dbm=-62),
+                self._adr018_measurement(7, base_mono, rssi_dbm=-55),
+                self._adr018_measurement(8, base_mono, rssi_dbm=-62),
+            ])
+            active_engine._persist_csi_signals(observation, time.time())
+            active_engine._persist_receiver_rssi_signals(
+                observation, time.time())
+
+            with store._lock:
+                initial_counts = store._conn.execute(
+                    "SELECT receiver_id,signal_type,COUNT(*) "
+                    "FROM signal_link_samples GROUP BY receiver_id,signal_type "
+                    "ORDER BY receiver_id,signal_type").fetchall()
+            self.assertEqual(initial_counts, [
+                ("esp-a", "csi", 1),
+                ("esp-a", "rssi", 1),
+                ("esp-b", "csi", 1),
+                ("esp-b", "rssi", 1),
+            ])
+            unavailable_observation = self._observation([
+                self._adr018_measurement(
+                    7, base_mono + 1.0, rssi_dbm=-55, fresh=False),
+                self._adr018_measurement(
+                    8, base_mono + 1.0, rssi_dbm=-62, connected=False),
+            ])
+            active_engine._persist_csi_signals(
+                unavailable_observation, time.time())
+            active_engine._persist_receiver_rssi_signals(
+                unavailable_observation, time.time())
+            with store._lock:
+                unchanged_counts = store._conn.execute(
+                    "SELECT receiver_id,signal_type,COUNT(*) "
+                    "FROM signal_link_samples GROUP BY receiver_id,signal_type "
+                    "ORDER BY receiver_id,signal_type").fetchall()
+            self.assertEqual(unchanged_counts, initial_counts)
+
+            self.assertEqual(
+                {row["link_id"] for row in
+                 active_engine._persist_receiver_rssi_signals(
+                     self._observation([
+                         self._adr018_measurement(
+                             7, base_mono, rssi_dbm=-55),
+                         self._adr018_measurement(
+                             8, base_mono, rssi_dbm=-62),
+                     ]), time.time())},
+                {"esp-a|receiver-level|rssi", "esp-b|receiver-level|rssi"})
+            with store._lock:
+                deduplicated_count = store._conn.execute(
+                    "SELECT COUNT(*) FROM signal_link_samples "
+                    "WHERE signal_type='rssi'").fetchone()[0]
+            self.assertEqual(deduplicated_count, 2)
+
+            receiver_settings = ReceiverSettingsStore(
+                os.path.join(td, "disabled-receivers.json"))
+            receiver_settings.save({"esp-b"})
+            disabled_engine = SensingEngine(
+                NoRssiBackend(), store=store, topology_config=config,
+                receiver_settings_store=receiver_settings,
+                sensing_settings_store=settings,
+                calibrate_seconds=0)
+            next_time = base_mono + 2.0
+            disabled_observation = self._observation([
+                self._adr018_measurement(7, next_time, rssi_dbm=-56),
+                self._adr018_measurement(8, next_time, rssi_dbm=-61),
+            ])
+            disabled_engine._persist_csi_signals(
+                disabled_observation, time.time())
+            disabled_engine._persist_receiver_rssi_signals(
+                disabled_observation, time.time())
+            self.assertFalse(disabled_engine._receiver_csi_enabled("esp-b"))
+            self.assertFalse(disabled_engine._receiver_rssi_enabled("esp-b"))
+
+            invalid_observation = self._observation([
+                self._adr018_measurement(
+                    7, next_time + 2, rssi_dbm=-130),
+                self._adr018_measurement(
+                    8, next_time + 2, rssi_dbm=-60,
+                    connected=False),
+                self._adr018_measurement(
+                    7, None, rssi_dbm=None, sample_age=None),
+                self._adr018_measurement(
+                    7, next_time + 4, rssi_dbm=-57, fresh=False),
+                self._adr018_measurement(
+                    7, "invalid-timestamp", rssi_dbm=-57),
+            ])
+            disabled_engine._persist_csi_signals(
+                invalid_observation, time.time())
+            disabled_engine._persist_receiver_rssi_signals(
+                invalid_observation, time.time())
+            with store._lock:
+                final_counts = store._conn.execute(
+                    "SELECT receiver_id,signal_type,COUNT(*) "
+                    "FROM signal_link_samples GROUP BY receiver_id,signal_type "
+                    "ORDER BY receiver_id,signal_type").fetchall()
+            self.assertEqual(final_counts, [
+                ("esp-a", "csi", 3),
+                ("esp-a", "rssi", 2),
+                ("esp-b", "csi", 1),
+                ("esp-b", "rssi", 1),
+            ])
+            store.close()
 
     def test_rssi_measurements_expose_current_calibration_and_band_status(self):
         config = load_topology_from_text(self.TOPOLOGY)
@@ -1529,15 +2006,15 @@ sensing_links:
                 engine._process(Sample(
                     ts=time.time(), links={self.BSSID_A: -55.0},
                     physical_aps={self.BSSID_A: "AP one"},
-                    ap_locations={self.BSSID_A: "Study"},
+                    ap_locations={self.BSSID_A: "Test room C"},
                     bands={self.BSSID_A: "5 GHz"}), calibrating=True)
                 processor = engine.procs[self.BSSID_A]
                 processor.noise_floor = 1.75
                 count_before = store.signal_bounds()
-                self._write(path, self.TOPOLOGY.replace("location: Study", "location: Office"))
+                self._write(path, self.TOPOLOGY.replace("location: Test room C", "location: Test area B"))
                 self.assertTrue(engine.reload_topology_config())
                 self.assertIs(engine.procs[self.BSSID_A], processor)
-                self.assertEqual(processor.stats.location, "Office")
+                self.assertEqual(processor.stats.location, "Test area B")
                 self.assertEqual(processor.noise_floor, 1.75)
                 self._write(path, "access_points:\n")
                 self.assertFalse(engine.reload_topology_config())
@@ -1565,6 +2042,11 @@ sensing_links:
                 "    receiver: esp-a\n"
                 "    measurement: csi\n"
                 "    enabled: true\n", "")
+            linux_topology = linux_topology.replace(
+                "  - id: esp-rssi\n"
+                "    receiver: esp-a\n"
+                "    measurement: rssi\n"
+                "    enabled: true\n", "")
             self._write(path, linux_topology)
             with mock.patch("ravenscope.cli.select_backend",
                             side_effect=RuntimeError("stop")) as select:
@@ -1572,7 +2054,7 @@ sensing_links:
                     self.assertEqual(cli_main(["--config", path]), 2)
             self.assertEqual(select.call_args.kwargs["access_points"], {
                 "AP one": {
-                    "id": "ap-one", "location": "Study",
+                    "id": "ap-one", "location": "Test room C",
                     "bssids": (self.BSSID_A, self.BSSID_B),
                 },
             })
@@ -1583,6 +2065,15 @@ sensing_links:
             disabled_topology = self.TOPOLOGY.replace(
                 "    measurement: csi\n    enabled: true\n",
                 "    measurement: csi\n    enabled: false\n", 1)
+            disabled_topology = disabled_topology.replace(
+                "  - id: esp-rssi\n"
+                "    receiver: esp-a\n"
+                "    measurement: rssi\n"
+                "    enabled: true\n",
+                "  - id: esp-rssi\n"
+                "    receiver: esp-a\n"
+                "    measurement: rssi\n"
+                "    enabled: false\n")
             self._write(path, disabled_topology)
 
             class FakeRssiBackend:
@@ -1622,11 +2113,407 @@ sensing_links:
         parsed = CsiUdpBackend.parse_frame(raw)
         self.assertEqual(parsed.node_id, 7)
         self.assertEqual(parsed.frequency_mhz, 2437)
+        self.assertEqual(parsed.rssi_dbm, -45)
+        self.assertEqual(parsed.noise_floor_dbm, -95)
+        self.assertEqual(parsed.ppdu_type, 0)
         self.assertEqual(len(parsed.amplitudes), 32)
+        self.assertEqual(parsed.iq_pairs[0], (20, -12))
+        self.assertEqual(len(parsed.iq_pairs), 32)
+        for rssi_dbm in (-127, -62, 0):
+            with self.subTest(rssi_dbm=rssi_dbm):
+                packet = bytearray(raw)
+                struct.pack_into("<b", packet, 16, rssi_dbm)
+                parsed = CsiUdpBackend.parse_frame(bytes(packet))
+                self.assertEqual(parsed.rssi_dbm, rssi_dbm)
+                self.assertEqual(len(parsed.iq_pairs), 32)
+        for invalid_rssi in (-128, 1):
+            with self.subTest(invalid_rssi=invalid_rssi):
+                packet = bytearray(raw)
+                struct.pack_into("<b", packet, 16, invalid_rssi)
+                with self.assertRaisesRegex(ValueError, "signal metadata"):
+                    CsiUdpBackend.parse_frame(bytes(packet))
+        with self.assertRaisesRegex(ValueError, "size"):
+            CsiUdpBackend.parse_frame(raw[:-1])
         invalid_frequency = bytearray(raw)
         struct.pack_into("<I", invalid_frequency, 8, 100)
         with self.assertRaisesRegex(ValueError, "frequency"):
             CsiUdpBackend.parse_frame(bytes(invalid_frequency))
+
+    def test_source_mac_diagnostic_parser_and_receiver_allowlist(self):
+        header = struct.pack("<4sBBBBI", b"RSMD", 1, 7, 2, 0, 3)
+        first = struct.pack("<6sI", bytes.fromhex("001122334455"), 120)
+        second = struct.pack("<6sI", bytes.fromhex("AABBCCDDEEFF"), 8)
+        packet = header + first + second
+        parsed = CsiUdpBackend.parse_source_mac_diagnostic(packet)
+        self.assertEqual(parsed, {
+            "node_id": 7,
+            "untracked_callbacks": 3,
+            "sources": [
+                {"mac": "00:11:22:33:44:55", "callbacks": 120},
+                {"mac": "AA:BB:CC:DD:EE:FF", "callbacks": 8},
+            ],
+        })
+        with self.assertRaisesRegex(ValueError, "size"):
+            CsiUdpBackend.parse_source_mac_diagnostic(packet[:-1])
+        duplicate = header + first + first
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            CsiUdpBackend.parse_source_mac_diagnostic(duplicate)
+
+        class FakeSocket:
+            def __init__(self):
+                self.pending = []
+            def setsockopt(self, *_args):
+                pass
+            def bind(self, *_args):
+                pass
+            def setblocking(self, _value):
+                pass
+            def recvfrom(self, _size):
+                if not self.pending:
+                    raise BlockingIOError()
+                return self.pending.pop(0)
+            def close(self):
+                pass
+
+        fake_socket = FakeSocket()
+        with mock.patch(
+                "ravenscope.capture.csi.socket.socket",
+                return_value=fake_socket):
+            backend = CsiUdpBackend(node_configurations={7: {
+                "allowed_sources": ["192.0.2.10/32"],
+                "calibration_seconds": 0,
+            }}, port=5005)
+        fake_socket.pending.extend([
+            (packet, ("192.0.2.10", 5005)),
+            (packet, ("192.0.2.11", 5005)),
+            (packet[:-1], ("192.0.2.10", 5005)),
+        ])
+        observation = backend.read()
+        self.assertEqual(observation.source_mac_diagnostic_packets, 3)
+        self.assertEqual(observation.malformed_source_mac_diagnostics, 1)
+        self.assertEqual(observation.rejected_source_mac_diagnostics, 1)
+        self.assertEqual(
+            observation.source_mac_diagnostics[7]["untracked_callbacks"], 3)
+        self.assertEqual(
+            observation.source_mac_diagnostics[7]["sources"][0]["callbacks"],
+            120)
+        self.assertEqual(observation.unsupported_datagrams, 0)
+        backend.close()
+
+    def test_csi_iq_capture_preserves_pairs_and_quiet_movement_labels(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "csi-iq.jsonl")
+            monotonic = [0.0]
+            capture = CsiIqCapture(
+                path, quiet_seconds=1, movement_seconds=1,
+                monotonic_clock=lambda: monotonic[0],
+                wall_clock=lambda: 100 + monotonic[0])
+            quiet = CsiUdpBackend.parse_frame(
+                self._frame(sequence=10, flags=0x20))
+            movement = CsiUdpBackend.parse_frame(
+                self._frame(sequence=11, flags=0x20, phase_offset=0.4))
+
+            self.assertTrue(capture.record(quiet))
+            monotonic[0] = 1.0
+            self.assertTrue(capture.record(movement))
+            monotonic[0] = 2.0
+            self.assertFalse(capture.record(movement))
+
+            with open(path, encoding="utf-8") as stream:
+                records = [json.loads(line) for line in stream]
+            self.assertEqual(records[0]["format"], "ravenscope-csi-iq-jsonl")
+            self.assertEqual(
+                [row["label"] for row in records if row["type"] == "frame"],
+                ["quiet", "movement"])
+            self.assertEqual(
+                records[1]["iq_pairs"], [list(pair) for pair in quiet.iq_pairs])
+            self.assertEqual(
+                records[2]["iq_pairs"],
+                [list(pair) for pair in movement.iq_pairs])
+            self.assertTrue(records[-1]["complete"])
+            self.assertEqual(records[-1]["frames"], 2)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_csi_iq_capture_stops_at_byte_and_free_space_caps(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "bounded-iq.jsonl")
+            monotonic = [0.0]
+            capture = CsiIqCapture(
+                path, quiet_seconds=20, movement_seconds=20,
+                monotonic_clock=lambda: monotonic[0],
+                max_bytes=1400, min_free_bytes=0)
+            frame = CsiUdpBackend.parse_frame(self._frame(sequence=1))
+            for sequence in range(1, 10):
+                frame = CsiUdpBackend.parse_frame(
+                    self._frame(sequence=sequence))
+                if not capture.record(frame):
+                    break
+            self.assertTrue(capture.closed)
+            self.assertLessEqual(os.path.getsize(path), 1400)
+            with open(path, encoding="utf-8") as stream:
+                records = [json.loads(line) for line in stream]
+            self.assertEqual(records[-1]["type"], "capture_end")
+            self.assertEqual(
+                records[-1]["stop_reason"], "maximum_bytes_reached")
+            self.assertFalse(records[-1]["complete"])
+
+            free_bytes = [10**9]
+            free_path = os.path.join(td, "low-free-space.jsonl")
+            low_space_capture = CsiIqCapture(
+                free_path, quiet_seconds=20, movement_seconds=20,
+                monotonic_clock=lambda: monotonic[0],
+                min_free_bytes=1024, free_space_check_interval=0,
+                disk_usage=lambda _path: type(
+                    "DiskUsage", (), {"free": free_bytes[0]})())
+            free_bytes[0] = 0
+            self.assertFalse(low_space_capture.record(frame))
+            with open(free_path, encoding="utf-8") as stream:
+                low_space_records = [json.loads(line) for line in stream]
+            self.assertEqual(
+                low_space_records[-1]["stop_reason"],
+                "minimum_free_space_reached")
+
+    def test_csi_replay_resets_calibration_on_stale_sequence_restart(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "reboot.jsonl")
+            records = [{
+                "type": "capture",
+                "format": "ravenscope-csi-iq-jsonl",
+                "version": 1,
+                "quiet_seconds": 10,
+                "movement_seconds": 10,
+                "stale_after_seconds": 2.5,
+            }]
+            for index, sequence in enumerate((100, 101, 102, 103, 104, 105)):
+                records.append({
+                    "type": "frame", "label": "quiet",
+                    "elapsed_seconds": index * 0.1,
+                    "node_id": 7, "sequence": sequence,
+                    "antennas": 1, "subcarriers": 32,
+                    "frequency_mhz": 2437, "rssi_dbm": -45,
+                    "noise_floor_dbm": -95, "ppdu_type": 0, "flags": 0,
+                    "iq_pairs": [
+                        [20 + (slot % 7), -12 + (slot % 5)]
+                        for slot in range(32)
+                    ],
+                })
+            for index, sequence in enumerate((1, 2)):
+                records.append({
+                    "type": "frame", "label": "quiet",
+                    "elapsed_seconds": 3.2 + index * 0.1,
+                    "node_id": 7, "sequence": sequence,
+                    "antennas": 1, "subcarriers": 32,
+                    "frequency_mhz": 2437, "rssi_dbm": -45,
+                    "noise_floor_dbm": -95, "ppdu_type": 0, "flags": 0,
+                    "iq_pairs": [
+                        [20 + (slot % 7), -12 + (slot % 5)]
+                        for slot in range(32)
+                    ],
+                })
+            for sequence, elapsed in ((106, 6.5), (1, 6.6), (107, 6.7)):
+                records.append({
+                    "type": "frame", "label": "quiet",
+                    "elapsed_seconds": elapsed,
+                    "node_id": 7, "sequence": sequence,
+                    "antennas": 1, "subcarriers": 32,
+                    "frequency_mhz": 2437, "rssi_dbm": -45,
+                    "noise_floor_dbm": -95, "ppdu_type": 0, "flags": 0,
+                    "iq_pairs": [
+                        [20 + (slot % 7), -12 + (slot % 5)]
+                        for slot in range(32)
+                    ],
+                })
+            with open(path, "w", encoding="utf-8") as stream:
+                for record in records:
+                    stream.write(json.dumps(record) + "\n")
+
+            report = compare_capture(path, ravenscope_calibration_seconds=0)
+            node = report["nodes"]["7"]
+            self.assertEqual(node["sequence_restart_events"], 1)
+            self.assertEqual(node["sequence_rejected_frames"], 1)
+            self.assertEqual(node["sequence_gap_events"], 1)
+            self.assertEqual(node["sequence_missing_frames"], 103)
+            self.assertEqual(node["frames"], 10)
+            # Calibration from the first boot is not reused by the restart.
+            self.assertEqual(
+                node["by_phase"]["quiet"]["ravenscope"]["motion_score"]["count"],
+                1)
+
+    def test_ruview_reference_uses_raw_phase_energy_and_native_presence(self):
+        processor = RuViewReferenceProcessor(
+            top_k_count=8, presence_threshold=0.1)
+        for sequence in range(16):
+            frame = CsiUdpBackend.parse_frame(self._frame(
+                sequence=sequence + 1, phase_offset=sequence * 0.65))
+            processor.push(frame)
+
+        self.assertEqual(len(processor.top_k_indices), 8)
+        self.assertIsNotNone(processor.primary_subcarrier)
+        self.assertEqual(processor.phase_window_count, 16)
+        self.assertGreater(processor.motion_energy, 0.1)
+        self.assertTrue(processor.presence_detected)
+        self.assertTrue(processor.calibrated)
+        self.assertGreaterEqual(processor.motion_score, 0.28)
+
+    def test_ruview_reference_auto_threshold_uses_1200_samples(self):
+        processor = RuViewReferenceProcessor()
+        frame = CsiUdpBackend.parse_frame(self._frame())
+        for _ in range(1199):
+            processor.push(frame)
+        self.assertFalse(processor.baseline_calibrated)
+        self.assertEqual(processor.calibration_frames_remaining, 1)
+        processor.push(frame)
+        self.assertTrue(processor.baseline_calibrated)
+        self.assertEqual(processor.calibration_count, 1200)
+        self.assertGreaterEqual(processor.presence_threshold, 0.01)
+
+    def test_topology_round_trips_per_receiver_csi_algorithm_settings(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "topology.yaml")
+            self._write(path)
+            config = load_topology(path)
+            receiver = config["receivers"][1]
+            receiver["csi_algorithm"] = "ruview_reference"
+            receiver["ruview_top_k"] = 6
+            receiver["ruview_presence_threshold"] = 0.125
+            receiver["ruview_max_subcarriers"] = 256
+            save_topology(path, config)
+
+            saved = load_topology(path)["receivers"][1]
+            self.assertEqual(saved["csi_algorithm"], "ruview_reference")
+            self.assertEqual(saved["ruview_top_k"], 6)
+            self.assertEqual(saved["ruview_presence_threshold"], 0.125)
+            self.assertEqual(saved["ruview_max_subcarriers"], 256)
+
+    def test_dashboard_algorithm_change_updates_one_receiver_topology(self):
+        class FakeCsiBackend:
+            def __init__(self):
+                self.configurations = {}
+                self.restore_calls = []
+
+            def set_node_configurations(self, configurations):
+                self.configurations = configurations
+
+            def restore_measurement(self, node_id, noise_floor):
+                self.restore_calls.append((node_id, noise_floor))
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "topology.yaml")
+            body = self.TOPOLOGY.replace(
+                "sensing_links:\n",
+                "  - id: esp-b\n"
+                "    name: ESP receiver B\n"
+                "    type: esp32_csi\n"
+                "    location: Test room A\n"
+                "    node_id: 8\n"
+                "    allowed_sources:\n"
+                '      - "192.0.2.11/32"\n'
+                '    bind_address: "0.0.0.0"\n'
+                "    port: 5005\n"
+                "    calibration_seconds: 0\n"
+                "sensing_links:\n")
+            body = body.replace(
+                "  - id: esp-csi\n"
+                "    receiver: esp-a\n"
+                "    measurement: csi\n"
+                "    enabled: true\n",
+                "  - id: esp-csi\n"
+                "    receiver: esp-a\n"
+                "    measurement: csi\n"
+                "    enabled: true\n"
+                "  - id: esp-csi-b\n"
+                "    receiver: esp-b\n"
+                "    measurement: csi\n"
+                "    enabled: true\n")
+            self._write(path, body)
+            csi = FakeCsiBackend()
+            engine = SensingEngine(
+                NoRssiBackend(), csi_backend=csi,
+                topology_config_path=path, control_enabled=True)
+            initial_mode = engine.get_snapshot()["sensing_mode"]
+
+            snapshot = engine.set_csi_algorithm(
+                "esp-a", "ruview_reference")
+
+            self.assertEqual(
+                load_topology(path)["receivers"][1]["csi_algorithm"],
+                "ruview_reference")
+            self.assertEqual(
+                csi.configurations[7]["algorithm"], "ruview_reference")
+            self.assertEqual(csi.configurations[8]["algorithm"], "ravenscope")
+            self.assertEqual(
+                next(row for row in snapshot["receivers"]
+                     if row["id"] == "esp-a")["csi_algorithm"],
+                "ruview_reference")
+            self.assertEqual(snapshot["sensing_mode"], initial_mode)
+            self.assertEqual(csi.restore_calls, [])
+
+    def test_csi_replay_compares_the_same_quiet_and_movement_frames(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "comparison.jsonl")
+            with open(path, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps({
+                    "type": "capture",
+                    "format": "ravenscope-csi-iq-jsonl",
+                    "version": 1,
+                    "quiet_seconds": 60,
+                    "movement_seconds": 1,
+                }) + "\n")
+                sequence = 0
+                for index in range(1200):
+                    sequence += 1
+                    frame = CsiUdpBackend.parse_frame(
+                        self._frame(sequence=sequence))
+                    stream.write(json.dumps({
+                        "type": "frame",
+                        "elapsed_seconds": index * 0.05,
+                        "label": "quiet",
+                        "node_id": frame.node_id,
+                        "sequence": frame.sequence,
+                        "antennas": frame.antennas,
+                        "subcarriers": frame.subcarriers,
+                        "frequency_mhz": frame.frequency_mhz,
+                        "rssi_dbm": frame.rssi_dbm,
+                        "noise_floor_dbm": frame.noise_floor_dbm,
+                        "ppdu_type": frame.ppdu_type,
+                        "flags": frame.flags,
+                        "iq_pairs": frame.iq_pairs,
+                    }) + "\n")
+                for index in range(20):
+                    sequence += 1
+                    frame = CsiUdpBackend.parse_frame(self._frame(
+                        sequence=sequence, phase_offset=(index + 1) * 0.55))
+                    stream.write(json.dumps({
+                        "type": "frame",
+                        "elapsed_seconds": 60 + index * 0.05,
+                        "label": "movement",
+                        "node_id": frame.node_id,
+                        "sequence": frame.sequence,
+                        "antennas": frame.antennas,
+                        "subcarriers": frame.subcarriers,
+                        "frequency_mhz": frame.frequency_mhz,
+                        "rssi_dbm": frame.rssi_dbm,
+                        "noise_floor_dbm": frame.noise_floor_dbm,
+                        "ppdu_type": frame.ppdu_type,
+                        "flags": frame.flags,
+                        "iq_pairs": frame.iq_pairs,
+                    }) + "\n")
+                stream.write(json.dumps({
+                    "type": "capture_end", "complete": True, "frames": 1220,
+                }) + "\n")
+
+            report = compare_capture(path)
+            node = report["nodes"]["7"]
+            self.assertEqual(node["frames"], 1220)
+            self.assertTrue(node["ruview_adaptive_baseline_calibrated"])
+            self.assertEqual(node["by_phase"]["quiet"]["frames"], 1200)
+            self.assertEqual(node["by_phase"]["movement"]["frames"], 20)
+            self.assertIn(
+                "raw_motion_energy",
+                node["by_phase"]["movement"]["ruview_reference"])
+            self.assertIsNotNone(
+                node["evaluation"]["ruview_reference"][
+                    "detection_latency_seconds"])
 
     def test_csi_targeted_recalibration_resets_one_receiver(self):
         backend = CsiUdpBackend.__new__(CsiUdpBackend)
@@ -1714,6 +2601,53 @@ sensing_links:
         self.assertFalse(backend.read().connected)
         backend.close()
 
+    def test_rssi_only_receiver_keeps_validated_adr018_without_csi_processor(self):
+        class FakeSocket:
+            def __init__(self):
+                self.pending = []
+
+            def setsockopt(self, *_args):
+                pass
+
+            def bind(self, *_args):
+                pass
+
+            def setblocking(self, _value):
+                pass
+
+            def recvfrom(self, _size):
+                if not self.pending:
+                    raise BlockingIOError()
+                return self.pending.pop(0)
+
+            def close(self):
+                pass
+
+        fake_socket = FakeSocket()
+        with mock.patch(
+                "ravenscope.capture.csi.socket.socket",
+                return_value=fake_socket):
+            backend = CsiUdpBackend(node_configurations={7: {
+                "allowed_sources": ["192.0.2.10/32"],
+                "calibration_seconds": 0,
+                "csi_enabled": False,
+                "rssi_enabled": True,
+            }}, port=5005)
+        fake_socket.pending.append((
+            self._frame(sequence=1), ("192.0.2.10", 5005)))
+
+        observation = backend.read()
+
+        self.assertEqual(observation.accepted_frames, 1)
+        self.assertEqual(backend._nodes, {})
+        receiver = next(
+            row for row in observation.measurements if row["node_id"] == 7)
+        self.assertTrue(receiver["connected"])
+        self.assertFalse(receiver["calibrated"])
+        self.assertFalse(receiver["csi_processing_enabled"])
+        self.assertEqual(receiver["rssi_dbm"], -45)
+        backend.close()
+
     def test_csi_gap_preserves_calibration_unless_sequence_restarts(self):
         class FakeSocket:
             def __init__(self):
@@ -1765,6 +2699,220 @@ sensing_links:
         observation = backend.read()
         self.assertIsNot(backend._nodes[7], calibrated_node)
         self.assertFalse(observation.calibrated)
+        backend.close()
+
+    def test_csi_reports_delta_saturation_and_per_frame_frequency_changes(self):
+        class FakeSocket:
+            def __init__(self):
+                self.pending = []
+            def setsockopt(self, *_args):
+                pass
+            def bind(self, *_args):
+                pass
+            def setblocking(self, _value):
+                pass
+            def recvfrom(self, _size):
+                if not self.pending:
+                    raise BlockingIOError()
+                return self.pending.pop(0)
+            def close(self):
+                pass
+
+        fake_socket = FakeSocket()
+        with mock.patch(
+                "ravenscope.capture.csi.socket.socket",
+                return_value=fake_socket):
+            backend = CsiUdpBackend(node_configurations={7: {
+                "allowed_sources": ["192.0.2.10/32"],
+                "calibration_seconds": 0,
+            }}, port=5005)
+
+        fake_socket.pending.extend(
+            (self._frame(sequence=sequence, frequency_mhz=2437),
+             ("192.0.2.10", 5005))
+            for sequence in range(1, 11))
+        observation = backend.read()
+        self.assertTrue(observation.calibrated)
+
+        # Record the last processed frame even when the poll drains a batch.
+        fake_socket.pending.append((
+            self._frame(
+                sequence=13, flags=0x01, ppdu_type=2,
+                frequency_mhz=2462, value_shift=20),
+            ("192.0.2.10", 5005)))
+        observation = backend.read()
+        node = observation.measurements[0]
+        self.assertEqual(node["frequency_mhz"], 2462)
+        self.assertEqual(node["ppdu_type"], 2)
+        self.assertEqual(node["frame_sequence"], 13)
+        self.assertEqual(node["rssi_dbm"], -45)
+        self.assertEqual(node["noise_floor_dbm"], -95)
+        self.assertLessEqual(
+            node["log_amplitude_delta_p10"], node["log_amplitude_delta"])
+        self.assertLessEqual(
+            node["log_amplitude_delta"], node["log_amplitude_delta_p90"])
+        self.assertLessEqual(
+            node["log_amplitude_delta_p90"], node["log_amplitude_delta_max"])
+        self.assertEqual(node["antennas"], 1)
+        self.assertEqual(node["subcarriers"], 32)
+        self.assertEqual(node["previous_antennas"], 1)
+        self.assertEqual(node["previous_subcarriers"], 32)
+        self.assertTrue(node["comparison_metadata_changed"])
+        self.assertFalse(node["comparison_shape_changed"])
+        self.assertEqual(
+            node["comparison_change_fields"],
+            ["frequency_mhz", "ppdu_type", "frame_flags"])
+        self.assertEqual(node["frequency_change_count"], 1)
+        self.assertEqual(node["last_frequency_change_from_mhz"], 2437)
+        self.assertEqual(node["last_frequency_change_to_mhz"], 2462)
+        self.assertEqual(node["last_frequency_change_sequence"], 13)
+        self.assertEqual(node["frame_flags"], 0x01)
+        self.assertEqual(node["last_sequence_advance"], 3)
+        self.assertEqual(node["sequence_gap_events"], 1)
+        self.assertEqual(node["sequence_missing_frames"], 2)
+        self.assertGreater(node["log_amplitude_delta"], 0)
+        self.assertGreater(node["calibration_noise_floor"], 0)
+        self.assertGreater(node["motion_delta_threshold"], 0)
+        self.assertGreater(node["motion_delta_saturation"],
+                           node["motion_delta_threshold"])
+        self.assertEqual(node["motion_score"], 1.0)
+
+        fake_socket.pending.append((
+            self._frame(
+                sequence=14, flags=0x01, ppdu_type=2,
+                frequency_mhz=2462, antennas=2, subcarriers=16),
+            ("192.0.2.10", 5005)))
+        observation = backend.read()
+        node = observation.measurements[0]
+        self.assertEqual(node["antennas"], 2)
+        self.assertEqual(node["subcarriers"], 16)
+        self.assertEqual(node["previous_antennas"], 1)
+        self.assertEqual(node["previous_subcarriers"], 32)
+        self.assertTrue(node["comparison_shape_changed"])
+        self.assertTrue(node["comparison_metadata_changed"])
+        self.assertEqual(
+            node["comparison_change_fields"],
+            ["antenna_count", "subcarriers"])
+        backend.close()
+
+    def test_csi_shadow_features_require_a_full_compatible_window(self):
+        class FakeSocket:
+            def __init__(self):
+                self.pending = []
+            def setsockopt(self, *_args):
+                pass
+            def bind(self, *_args):
+                pass
+            def setblocking(self, _value):
+                pass
+            def recvfrom(self, _size):
+                if not self.pending:
+                    raise BlockingIOError()
+                return self.pending.pop(0)
+            def close(self):
+                pass
+
+        fake_socket = FakeSocket()
+        with mock.patch(
+                "ravenscope.capture.csi.socket.socket",
+                return_value=fake_socket):
+            backend = CsiUdpBackend(node_configurations={7: {
+                "allowed_sources": ["192.0.2.10/32"],
+                "calibration_seconds": 0,
+            }}, port=5005)
+
+        fake_socket.pending.extend(
+            (self._frame(
+                sequence=sequence,
+                value_shift=12 if sequence % 2 else 0),
+             ("192.0.2.10", 5005))
+            for sequence in range(1, 33))
+        observation = backend.read()
+        node = observation.measurements[0]
+        self.assertEqual(node["shadow_history_frames"], 32)
+        self.assertGreater(node["shadow_log_amplitude_variance"], 0)
+        self.assertGreater(node["shadow_normalized_change"], 0)
+
+        # Per-frame flags can vary without changing the sample grid.
+        fake_socket.pending.append((
+            self._frame(
+                sequence=33, flags=0x10, value_shift=12),
+            ("192.0.2.10", 5005)))
+        node = backend.read().measurements[0]
+        self.assertEqual(node["shadow_history_frames"], 32)
+        self.assertIsNotNone(node["shadow_log_amplitude_variance"])
+
+        # A same-length but different PHY grid cannot inherit the old window.
+        fake_socket.pending.append((
+            self._frame(
+                sequence=34, frequency_mhz=2462, ppdu_type=2,
+                value_shift=12),
+            ("192.0.2.10", 5005)))
+        node = backend.read().measurements[0]
+        self.assertEqual(node["shadow_history_frames"], 1)
+        self.assertIsNone(node["shadow_log_amplitude_variance"])
+        self.assertIsNone(node["shadow_normalized_change"])
+        backend.close()
+
+    def test_csi_shadow_phase_removes_packet_offset_and_tracks_changes(self):
+        class FakeSocket:
+            def __init__(self):
+                self.pending = []
+            def setsockopt(self, *_args):
+                pass
+            def bind(self, *_args):
+                pass
+            def setblocking(self, _value):
+                pass
+            def recvfrom(self, _size):
+                if not self.pending:
+                    raise BlockingIOError()
+                return self.pending.pop(0)
+            def close(self):
+                pass
+
+        fake_socket = FakeSocket()
+        with mock.patch(
+                "ravenscope.capture.csi.socket.socket",
+                return_value=fake_socket):
+            backend = CsiUdpBackend(node_configurations={7: {
+                "allowed_sources": ["192.0.2.10/32"],
+                "calibration_seconds": 0,
+            }}, port=5005)
+
+        # Packet-global phase offset and linear slope should be removed.
+        fake_socket.pending.extend(
+            (self._frame(
+                sequence=sequence,
+                phase_offset=(sequence % 5) * 0.2,
+                phase_slope=(sequence % 3 - 1) * 0.01),
+             ("192.0.2.10", 5005))
+            for sequence in range(1, 33))
+        node = backend.read().measurements[0]
+        self.assertEqual(node["shadow_phase_valid_subcarriers"], 32)
+        quiet_variance = node["shadow_phase_circular_variance"]
+        self.assertIsNotNone(quiet_variance)
+        self.assertLess(quiet_variance, 0.03)
+
+        # A persistent subcarrier-localized phase shift should separate from
+        # the offset/slope-only baseline in both shadow features.
+        fake_socket.pending.append((
+            self._frame(
+                sequence=33, phase_offset=0.6, phase_slope=-0.02,
+                phase_bump=0.8),
+            ("192.0.2.10", 5005)))
+        node = backend.read().measurements[0]
+        self.assertGreater(node["shadow_phase_change_rms"], 0.03)
+
+        fake_socket.pending.extend(
+            (self._frame(
+                sequence=sequence, phase_offset=0.6, phase_slope=-0.02,
+                phase_bump=0.8),
+             ("192.0.2.10", 5005))
+            for sequence in range(34, 41))
+        node = backend.read().measurements[0]
+        self.assertGreater(
+            node["shadow_phase_circular_variance"], quiet_variance)
         backend.close()
 
     def test_native_adr018_is_receiver_scoped_and_calibrates_without_bssid(self):
@@ -1831,7 +2979,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Study\n"
+            "    location: Test room C\n"
             "    interface: wlan0\n", "")
         csi_topology = csi_topology.replace(
             "  - id: laptop-rssi\n"
@@ -1854,20 +3002,80 @@ sensing_links:
                     "connected": True, "fresh": True, "calibrated": True,
                     "motion_score": 0.6, "signal_quality": 0.8,
                     "sample_age": 0.01, "sample_time": sample_time,
-                    "subcarriers": 32, "frequency_mhz": 2437,
+                    "antennas": 1, "subcarriers": 32,
+                    "frequency_mhz": 2437,
                     "rssi_dbm": -51,
+                    "noise_floor_dbm": -94,
+                    "log_amplitude_delta": 0.12,
+                    "log_amplitude_delta_p10": 0.03,
+                    "log_amplitude_delta_p90": 0.24,
+                    "log_amplitude_delta_max": 0.41,
+                    "shadow_history_frames": 32,
+                    "shadow_log_amplitude_variance": 0.025,
+                    "shadow_normalized_change": 0.15,
+                    "shadow_phase_circular_variance": 0.02,
+                    "shadow_phase_change_rms": 0.04,
+                    "shadow_phase_valid_subcarriers": 31,
+                    "ppdu_type": 3,
+                    "previous_antennas": 1,
+                    "previous_subcarriers": 32,
+                    "previous_frequency_mhz": 2437,
+                    "previous_ppdu_type": 0,
+                    "previous_frame_flags": 16,
+                    "comparison_shape_changed": False,
+                    "comparison_metadata_changed": True,
+                    "comparison_change_fields": ["frame_flags", "ppdu_type"],
+                    "frame_flags": 2, "last_sequence_advance": 4,
+                    "sequence_gap_events": 1, "sequence_missing_frames": 3,
                     "calibration_remaining": 0.0,
                 }])
             rows = engine._persist_csi_signals(observation, time.time())
             self.assertEqual(len(rows), 1)
             self.assertIsNone(rows[0]["bssid"])
             self.assertEqual(rows[0]["subcarriers"], 32)
+            self.assertEqual(rows[0]["antennas"], 1)
+            self.assertEqual(rows[0]["previous_subcarriers"], 32)
+            self.assertTrue(rows[0]["comparison_metadata_changed"])
+            self.assertEqual(
+                rows[0]["comparison_change_fields"],
+                ["frame_flags", "ppdu_type"])
             self.assertEqual(rows[0]["frequency_mhz"], 2437)
             self.assertEqual(rows[0]["rssi_dbm"], -51)
+            self.assertEqual(rows[0]["noise_floor_dbm"], -94)
+            self.assertEqual(rows[0]["log_amplitude_delta_p10"], 0.03)
+            self.assertEqual(rows[0]["log_amplitude_delta_p90"], 0.24)
+            self.assertEqual(rows[0]["log_amplitude_delta_max"], 0.41)
+            self.assertEqual(rows[0]["shadow_history_frames"], 32)
+            self.assertEqual(rows[0]["shadow_log_amplitude_variance"], 0.025)
+            self.assertEqual(rows[0]["shadow_normalized_change"], 0.15)
+            self.assertEqual(rows[0]["shadow_phase_circular_variance"], 0.02)
+            self.assertEqual(rows[0]["shadow_phase_change_rms"], 0.04)
+            self.assertEqual(rows[0]["shadow_phase_valid_subcarriers"], 31)
+            self.assertEqual(rows[0]["ppdu_type"], 3)
+            self.assertEqual(rows[0]["frame_flags"], 2)
+            self.assertEqual(rows[0]["last_sequence_advance"], 4)
+            self.assertEqual(rows[0]["sequence_gap_events"], 1)
+            self.assertEqual(rows[0]["sequence_missing_frames"], 3)
             with store._lock:
                 stored = store._conn.execute(
-                    "SELECT receiver_id,bssid,signal_type FROM signal_link_samples").fetchone()
-            self.assertEqual(stored, ("esp-a", None, "csi"))
+                    "SELECT receiver_id,bssid,signal_type,frame_flags,"
+                    "ppdu_type,antennas,previous_subcarriers,"
+                    "comparison_shape_changed,comparison_metadata_changed,"
+                    "comparison_change_fields,"
+                    "rssi_dbm,noise_floor_dbm,log_amplitude_delta_p10,"
+                    "log_amplitude_delta_p90,log_amplitude_delta_max,"
+                    "shadow_history_frames,shadow_log_amplitude_variance,"
+                    "shadow_normalized_change,shadow_phase_circular_variance,"
+                    "shadow_phase_change_rms,shadow_phase_valid_subcarriers,"
+                    "last_sequence_advance,sequence_gap_events,"
+                    "sequence_missing_frames FROM signal_link_samples"
+                ).fetchone()
+            self.assertEqual(
+                stored,
+                ("esp-a", None, "csi", 2, 3, 1, 32, 0, 1,
+                  '["frame_flags","ppdu_type"]', -51, -94,
+                  0.03, 0.24, 0.41, 32, 0.025, 0.15, 0.02, 0.04, 31,
+                  4, 1, 3))
             store.close()
 
     def test_receiver_level_csi_is_persisted_without_synthetic_ap_identity(self):
@@ -1875,7 +3083,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Study\n'
+            '    location: Test room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -1884,7 +3092,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Study\n"
+            "    location: Test room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -1935,6 +3143,548 @@ sensing_links:
             self.assertIsNone(history[0]["bssid"])
             self.assertEqual(history[0]["attribution_level"], "receiver")
             self.assertEqual(history[0]["protocol"], "ADR-018")
+            store.close()
+
+    def test_receiver_mode_defaults_to_csi_and_persists_only_csi_or_rssi(self):
+        receiver_only = self.TOPOLOGY.replace(
+            'access_points:\n'
+            '  - id: ap-one\n'
+            '    name: AP one\n'
+            '    location: Test room C\n'
+            '    bssids:\n'
+            '      - "02:00:00:00:00:01"\n'
+            '      - "02:00:00:00:00:02"\n',
+            'access_points:\n')
+        receiver_only = receiver_only.replace(
+            "  - id: laptop\n"
+            "    name: Linux laptop\n"
+            "    type: linux_wifi\n"
+            "    location: Test room C\n"
+            "    interface: wlan0\n", "")
+        receiver_only = receiver_only.replace(
+            "  - id: laptop-rssi\n"
+            "    receiver: laptop\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
+        config = load_topology_from_text(receiver_only)
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            engine = SensingEngine(
+                NoRssiBackend(), topology_config=config,
+                sensing_settings_store=settings, control_enabled=True)
+            self.assertEqual(engine.get_snapshot()["sensing_mode"], "csi")
+            self.assertEqual(
+                engine.get_snapshot()["receivers"][0]["sensing_mode"], "csi")
+
+            with self.assertRaisesRegex(ValueError, "hybrid or fallback"):
+                engine.set_receiver_sensing_mode("esp-a", "rssi")
+            engine.set_sensing_mode("hybrid")
+            rssi = engine.set_receiver_sensing_mode("esp-a", "rssi")
+            self.assertEqual(rssi["configured_sensing_mode"], "hybrid")
+            self.assertEqual(rssi["receivers"][0]["sensing_mode"], "rssi")
+            csi = engine.set_receiver_sensing_mode("esp-a", "csi")
+            self.assertEqual(csi["configured_sensing_mode"], "hybrid")
+            self.assertEqual(csi["receivers"][0]["sensing_mode"], "csi")
+            with self.assertRaisesRegex(ValueError, "must be csi or rssi"):
+                engine.set_receiver_sensing_mode("esp-a", "combined")
+            self.assertEqual(
+                settings.load()["receiver_measurements"]["esp-a"],
+                {"rssi_enabled": False, "csi_enabled": True})
+
+            restarted = SensingEngine(
+                NoRssiBackend(), topology_config=config,
+                sensing_settings_store=settings, control_enabled=True)
+            snapshot = restarted.get_snapshot()
+            self.assertEqual(snapshot["configured_sensing_mode"], "hybrid")
+            self.assertEqual(snapshot["receivers"][0]["sensing_mode"], "csi")
+            self.assertEqual(snapshot["receivers"][0]["sensing_mode_options"],
+                             ["csi", "rssi"])
+
+    def test_ambiguous_legacy_receiver_mode_stays_pending(self):
+        receiver_only = self.TOPOLOGY.replace(
+            'access_points:\n'
+            '  - id: ap-one\n'
+            '    name: AP one\n'
+            '    location: Test room C\n'
+            '    bssids:\n'
+            '      - "02:00:00:00:00:01"\n'
+            '      - "02:00:00:00:00:02"\n',
+            'access_points:\n')
+        receiver_only = receiver_only.replace(
+            "  - id: laptop\n"
+            "    name: Linux laptop\n"
+            "    type: linux_wifi\n"
+            "    location: Test room C\n"
+            "    interface: wlan0\n", "")
+        receiver_only = receiver_only.replace(
+            "  - id: laptop-rssi\n"
+            "    receiver: laptop\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
+        config = load_topology_from_text(receiver_only)
+        esp_b = dict(config["receivers"][0], id="esp-b",
+                     name="ESP receiver B", location="Test area B", node_id=8)
+        config["receivers"].append(esp_b)
+        config["sensing_links"].append({
+            "id": "esp-b-csi", "receiver": "esp-b",
+            "measurement": "csi", "enabled": True,
+        })
+        config["sensing_links"].append({
+            "id": "esp-b-rssi", "receiver": "esp-b",
+            "measurement": "rssi", "enabled": True,
+        })
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            settings.save_mode("csi", "CSI_FIRST")
+            settings.save_receiver_mode("esp-a", "rssi")
+            settings.save_receiver_mode("esp-b", "csi")
+            engine = SensingEngine(
+                NoRssiBackend(), topology_config=config,
+                sensing_settings_store=settings, control_enabled=True)
+
+            self.assertEqual(
+                {row["id"]: row["sensing_mode"]
+                 for row in engine.get_snapshot()["receivers"]},
+                {"esp-a": "none", "esp-b": "csi"})
+            receiver_a = next(
+                row for row in engine.get_snapshot()["receivers"]
+                if row["id"] == "esp-a")
+            self.assertEqual(
+                receiver_a["measurement_configuration_status"],
+                "migration_pending")
+            self.assertEqual(
+                receiver_a["measurements"]["rssi"]["blocker_reason"],
+                "conflicting_global_and_receiver_mode")
+            self.assertFalse(engine._receiver_rssi_enabled("esp-a"))
+            engine.set_sensing_mode("rssi")
+            self.assertEqual(
+                {row["id"]: row["sensing_mode"]
+                 for row in engine.get_snapshot()["receivers"]},
+                {"esp-a": "none", "esp-b": "csi"})
+            self.assertTrue(engine._receiver_csi_enabled("esp-b"))
+            with self.assertRaisesRegex(ValueError, "hybrid or fallback"):
+                engine.set_receiver_sensing_mode("esp-a", "rssi")
+
+            engine.set_sensing_mode("hybrid")
+            engine.set_receiver_measurements(
+                "esp-a", rssi_enabled=True, csi_enabled=True)
+            self.assertEqual(
+                {row["id"]: row["sensing_mode"]
+                 for row in engine.get_snapshot()["receivers"]},
+                {"esp-a": "combined", "esp-b": "csi"})
+            self.assertTrue(engine._receiver_rssi_enabled("esp-a"))
+            self.assertTrue(engine._receiver_csi_enabled("esp-a"))
+            self.assertEqual(
+                settings.load()["receiver_measurement_migration"]["pending"],
+                {})
+            engine.set_sensing_mode("fallback")
+            engine.set_receiver_sensing_mode("esp-b", "rssi")
+            self.assertEqual(
+                {row["id"]: row["sensing_mode"]
+                 for row in engine.get_snapshot()["receivers"]},
+                {"esp-a": "combined", "esp-b": "rssi"})
+
+    def test_legacy_combined_esp_mode_defaults_to_csi(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "sensing-settings.json")
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump({"receiver_modes": {"esp-a": "combined"}}, stream)
+            settings = SensingSettingsStore(path)
+            self.assertEqual(settings.load()["receiver_modes"], {})
+            engine = SensingEngine(
+                NoRssiBackend(), topology_config=load_topology_from_text(
+                    self.TOPOLOGY),
+                sensing_settings_store=settings, control_enabled=True)
+            receiver = next(
+                row for row in engine.get_snapshot()["receivers"]
+                if row["id"] == "esp-a")
+            self.assertEqual(receiver["sensing_mode"], "csi")
+
+    def test_receiver_level_frame_rssi_has_separate_score_and_history(self):
+        receiver_only = self.TOPOLOGY.replace(
+            'access_points:\n'
+            '  - id: ap-one\n'
+            '    name: AP one\n'
+            '    location: Test room C\n'
+            '    bssids:\n'
+            '      - "02:00:00:00:00:01"\n'
+            '      - "02:00:00:00:00:02"\n',
+            'access_points:\n')
+        receiver_only = receiver_only.replace(
+            "  - id: laptop\n"
+            "    name: Linux laptop\n"
+            "    type: linux_wifi\n"
+            "    location: Test room C\n"
+            "    interface: wlan0\n", "")
+        receiver_only = receiver_only.replace(
+            "  - id: laptop-rssi\n"
+            "    receiver: laptop\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
+        config = load_topology_from_text(receiver_only)
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            settings.save_receiver_mode("esp-a", "rssi")
+            store = Store(os.path.join(td, "receiver-rssi.db"))
+            engine = SensingEngine(
+                NoRssiBackend(), store=store, topology_config=config,
+                sensing_settings_store=settings, calibrate_seconds=0)
+            now_mono = time.monotonic()
+            wall_now = time.time()
+            first = CsiObservation(
+                configured=True, connected=True, fresh=True, calibrated=True,
+                calibration_state="ready", signal_quality=0.8,
+                motion_score=0.3, sample_age=0.0, node_count=1,
+                subcarriers=32, accepted_frames=1,
+                measurements=[{
+                    "node_id": 7, "connected": True, "fresh": True,
+                    "calibrated": True, "sample_time": now_mono,
+                    "sample_age": 0.0, "rssi_dbm": -45,
+                    "noise_floor_dbm": -95, "signal_quality": 0.8,
+                    "frequency_mhz": 2437,
+                }])
+            first_rows = engine._persist_receiver_rssi_signals(
+                first, wall_now)
+            self.assertEqual(len(first_rows), 1)
+            self.assertEqual(first_rows[0]["signal_type"], "rssi")
+            self.assertEqual(first_rows[0]["attribution_level"], "receiver")
+            self.assertEqual(first_rows[0]["link_id"],
+                             "esp-a|receiver-level|rssi")
+            self.assertIsNone(first_rows[0]["bssid"])
+            self.assertIsNone(first_rows[0]["access_point_id"])
+            self.assertTrue(first_rows[0]["calibrated"])
+            self.assertEqual(first_rows[0]["value"], 0.0)
+            self.assertEqual(first_rows[0]["rssi_dbm"], -45)
+            self.assertEqual(first_rows[0]["rssi_baseline_dbm"], -45)
+            self.assertEqual(first_rows[0]["rssi_deviation_db"], 0)
+            self.assertIn(
+                ("esp-a", None, "rssi"),
+                engine._authorized_measurement_routes())
+
+            later = CsiObservation(
+                configured=True, connected=True, fresh=True, calibrated=True,
+                calibration_state="ready", signal_quality=0.8,
+                motion_score=0.3, sample_age=0.0, node_count=1,
+                subcarriers=32, accepted_frames=2,
+                measurements=[{
+                    "node_id": 7, "connected": True, "fresh": True,
+                    "calibrated": True, "sample_time": now_mono + 0.4,
+                    "sample_age": 0.0, "rssi_dbm": -60,
+                    "noise_floor_dbm": -95, "signal_quality": 0.8,
+                    "frequency_mhz": 2437,
+                }])
+            second_rows = engine._persist_receiver_rssi_signals(
+                later, wall_now + 0.4)
+            self.assertGreater(second_rows[0]["value"], 0.8)
+            self.assertEqual(second_rows[0]["rssi_dbm"], -60)
+            self.assertLess(second_rows[0]["rssi_baseline_dbm"], -45)
+            self.assertLess(second_rows[0]["rssi_deviation_db"], -14)
+            with store._lock:
+                throttled_count = store._conn.execute(
+                    "SELECT COUNT(*) FROM signal_link_samples").fetchone()[0]
+            self.assertEqual(throttled_count, 1)
+
+            latest = CsiObservation(
+                configured=True, connected=True, fresh=True, calibrated=True,
+                calibration_state="ready", signal_quality=0.8,
+                motion_score=0.3, sample_age=0.0, node_count=1,
+                subcarriers=32, accepted_frames=3,
+                measurements=[{
+                    "node_id": 7, "connected": True, "fresh": True,
+                    "calibrated": True, "sample_time": now_mono + 1.2,
+                    "sample_age": 0.0, "rssi_dbm": -60,
+                    "noise_floor_dbm": -95, "signal_quality": 0.8,
+                    "frequency_mhz": 2437,
+                }])
+            second_rows = engine._persist_receiver_rssi_signals(
+                latest, wall_now + 1.2)
+            with store._lock:
+                stored = store._conn.execute(
+                    "SELECT receiver_id,bssid,access_point_id,signal_type,"
+                    "attribution_level,metric,value,rssi_dbm,"
+                    "rssi_baseline_dbm,rssi_deviation_db "
+                    "FROM signal_link_samples ORDER BY ts").fetchall()
+            self.assertEqual(len(stored), 2)
+            self.assertEqual(stored[0][0:6], (
+                "esp-a", None, None, "rssi", "receiver", "motion_score"))
+            self.assertEqual(stored[-1][7], -60)
+            self.assertLess(stored[-1][9], -14)
+            history = store.signal_history(
+                wall_now - 1, wall_now + 2, points=20)
+            self.assertEqual(len(history), 2)
+            self.assertEqual(history[-1]["signal_type"], "rssi")
+            self.assertEqual(history[-1]["attribution_level"], "receiver")
+            self.assertEqual(history[-1]["mean_rssi_dbm"], -60)
+            self.assertLess(history[-1]["mean_rssi_deviation_db"], -14)
+            self.assertEqual(history[-1]["mean_rssi_baseline_dbm"],
+                             second_rows[0]["rssi_baseline_dbm"])
+
+            processor = engine._receiver_rssi_processors["esp-a"]
+            samples_before_gap = processor.stats.samples
+            score_before_gap = processor.stats.energy
+            cached = CsiObservation(
+                configured=True, connected=True, fresh=False,
+                calibrated=True, calibration_state="ready",
+                signal_quality=0.8, motion_score=0.3, sample_age=0.5,
+                node_count=1, subcarriers=32, accepted_frames=2,
+                measurements=[{
+                    "node_id": 7, "connected": True, "fresh": False,
+                    "calibrated": True, "sample_time": now_mono + 0.4,
+                    "sample_age": 0.5, "rssi_dbm": -5,
+                    "noise_floor_dbm": -95, "signal_quality": 0.8,
+                    "frequency_mhz": 2437,
+                }])
+            cached_rows = engine._persist_receiver_rssi_signals(
+                cached, wall_now + 0.5)
+            self.assertFalse(cached_rows[0]["fresh"])
+            self.assertEqual(processor.stats.samples, samples_before_gap)
+            self.assertEqual(processor.stats.last_rssi, -60)
+            self.assertEqual(processor.stats.energy, score_before_gap)
+            with store._lock:
+                stored_count = store._conn.execute(
+                    "SELECT COUNT(*) FROM signal_link_samples").fetchone()[0]
+            self.assertEqual(stored_count, 2)
+            store.close()
+
+    def test_multiple_esp32_receivers_keep_modes_and_rssi_processors_separate(self):
+        receiver_only = self.TOPOLOGY.replace(
+            'access_points:\n'
+            '  - id: ap-one\n'
+            '    name: AP one\n'
+            '    location: Test room C\n'
+            '    bssids:\n'
+            '      - "02:00:00:00:00:01"\n'
+            '      - "02:00:00:00:00:02"\n',
+            'access_points:\n')
+        receiver_only = receiver_only.replace(
+            "  - id: laptop\n"
+            "    name: Linux laptop\n"
+            "    type: linux_wifi\n"
+            "    location: Test room C\n"
+            "    interface: wlan0\n", "")
+        receiver_only = receiver_only.replace(
+            "  - id: laptop-rssi\n"
+            "    receiver: laptop\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
+        config = load_topology_from_text(receiver_only)
+        esp_a = config["receivers"][0]
+        esp_b = dict(esp_a, id="esp-b", name="ESP receiver B",
+                     location="Test area B", node_id=8)
+        config["receivers"].append(esp_b)
+        config["sensing_links"].append({
+            "id": "esp-b-csi", "receiver": "esp-b",
+            "measurement": "csi", "enabled": True,
+        })
+        config["sensing_links"].append({
+            "id": "esp-b-rssi", "receiver": "esp-b",
+            "measurement": "rssi", "enabled": True,
+        })
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            settings.save_receiver_measurements(
+                "esp-a", rssi_enabled=True, csi_enabled=True)
+            settings.save_receiver_measurements(
+                "esp-b", rssi_enabled=True, csi_enabled=True)
+            engine = SensingEngine(
+                NoRssiBackend(), topology_config=config,
+                sensing_settings_store=settings, control_enabled=True,
+                calibrate_seconds=0)
+            snapshot = engine.get_snapshot()
+            modes = {
+                row["id"]: row["sensing_mode"]
+                for row in snapshot["receivers"]
+            }
+            self.assertEqual(
+                modes, {"esp-a": "combined", "esp-b": "combined"})
+
+            now_mono = time.monotonic()
+            observation = CsiObservation(
+                configured=True, connected=True, fresh=True,
+                calibrated=True, calibration_state="ready",
+                signal_quality=0.8, motion_score=0.2, sample_age=0,
+                node_count=2, subcarriers=32, accepted_frames=2,
+                measurements=[
+                    {
+                        "node_id": 7, "connected": True, "fresh": True,
+                        "calibrated": True, "sample_time": now_mono,
+                        "sample_age": 0, "rssi_dbm": -45,
+                        "noise_floor_dbm": -95, "signal_quality": 0.8,
+                    },
+                    {
+                        "node_id": 8, "connected": True, "fresh": True,
+                        "calibrated": True, "sample_time": now_mono,
+                        "sample_age": 0, "rssi_dbm": -70,
+                        "noise_floor_dbm": -95, "signal_quality": 0.8,
+                    },
+                ])
+            rows = engine._persist_receiver_rssi_signals(
+                observation, time.time())
+            self.assertEqual(
+                {row["receiver_id"] for row in rows}, {"esp-a", "esp-b"})
+            proc_a = engine._receiver_rssi_processors["esp-a"]
+            proc_b = engine._receiver_rssi_processors["esp-b"]
+            self.assertIsNot(proc_a, proc_b)
+            self.assertEqual(proc_a.stats.baseline, -45)
+            self.assertEqual(proc_b.stats.baseline, -70)
+
+            engine.set_sensing_mode("hybrid")
+            engine.set_receiver_measurements(
+                "esp-a", rssi_enabled=False, csi_enabled=True)
+            engine.set_receiver_measurements(
+                "esp-b", rssi_enabled=True, csi_enabled=False)
+            self.assertIs(engine._receiver_rssi_processors["esp-a"], proc_a)
+            self.assertIs(engine._receiver_rssi_processors["esp-b"], proc_b)
+            self.assertFalse(engine._receiver_rssi_enabled("esp-a"))
+            self.assertTrue(engine._receiver_rssi_enabled("esp-b"))
+            self.assertEqual(
+                settings.load()["receiver_measurements"], {
+                    "esp-a": {
+                        "rssi_enabled": False, "csi_enabled": True},
+                    "esp-b": {
+                        "rssi_enabled": True, "csi_enabled": False},
+                })
+
+    def test_rssi_only_esp_first_frame_during_calibration_keeps_worker_alive(self):
+        receiver_only = self.TOPOLOGY.replace(
+            'access_points:\n'
+            '  - id: ap-one\n'
+            '    name: AP one\n'
+            '    location: Test room C\n'
+            '    bssids:\n'
+            '      - "02:00:00:00:00:01"\n'
+            '      - "02:00:00:00:00:02"\n',
+            'access_points:\n')
+        receiver_only = receiver_only.replace(
+            "  - id: laptop\n"
+            "    name: Linux laptop\n"
+            "    type: linux_wifi\n"
+            "    location: Test room C\n"
+            "    interface: wlan0\n", "")
+        receiver_only = receiver_only.replace(
+            "  - id: laptop-rssi\n"
+            "    receiver: laptop\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
+        receiver_only = receiver_only.replace(
+            "    calibration_seconds: 0\n",
+            "    calibration_seconds: 30\n")
+        config = load_topology_from_text(receiver_only)
+
+        class OneFrameCsi:
+            def __init__(self):
+                self.stop_event = None
+
+            def read(self):
+                self.stop_event.set()
+                return CsiObservation(
+                    configured=True, connected=True, fresh=True,
+                    calibrated=False, calibration_state="calibrating",
+                    signal_quality=0.8, motion_score=None, sample_age=0.0,
+                    node_count=1, subcarriers=32, accepted_frames=1,
+                    measurements=[{
+                        "node_id": 7, "connected": True, "fresh": True,
+                        "calibrated": False,
+                        "calibration_state": "calibrating",
+                        "sample_time": time.monotonic(),
+                        "sample_age": 0.0, "rssi_dbm": -58,
+                        "noise_floor_dbm": -95, "signal_quality": 0.8,
+                        "frequency_mhz": 2437,
+                    }])
+
+        csi = OneFrameCsi()
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            settings.save_receiver_mode("esp-a", "rssi")
+            engine = SensingEngine(
+                NoRssiBackend(), topology_config=config, csi_backend=csi,
+                sensing_settings_store=settings, calibrate_seconds=30)
+            csi.stop_event = engine._stop
+
+            engine._run()
+
+            self.assertEqual(engine.snapshot.mode_status, "calibrating")
+            self.assertEqual(
+                engine._receiver_rssi_processors["esp-a"].stats.samples, 1)
+
+    def test_receiver_frame_rssi_confirmation_alert_keeps_receiver_attribution(self):
+        receiver_only = self.TOPOLOGY.replace(
+            'access_points:\n'
+            '  - id: ap-one\n'
+            '    name: AP one\n'
+            '    location: Test room C\n'
+            '    bssids:\n'
+            '      - "02:00:00:00:00:01"\n'
+            '      - "02:00:00:00:00:02"\n',
+            'access_points:\n')
+        receiver_only = receiver_only.replace(
+            "  - id: laptop\n"
+            "    name: Linux laptop\n"
+            "    type: linux_wifi\n"
+            "    location: Test room C\n"
+            "    interface: wlan0\n", "")
+        receiver_only = receiver_only.replace(
+            "  - id: laptop-rssi\n"
+            "    receiver: laptop\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
+        config = load_topology_from_text(receiver_only)
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            settings.save_receiver_mode("esp-a", "rssi")
+            store = Store(os.path.join(td, "receiver-rssi-alert.db"))
+            engine = SensingEngine(
+                NoRssiBackend(), store=store, topology_config=config,
+                sensing_settings_store=settings, control_enabled=True,
+                calibrate_seconds=0, exit_delay_seconds=0,
+                alarm_settings=ConfirmationSettings(
+                    sensitivity="low",
+                    motion_confirmation_seconds=0.5,
+                    motion_confirmation_peaks=3))
+            now = time.time()
+            engine.armed = True
+            engine.armed_at = now - 1
+            engine.snapshot.armed = True
+            engine._receiver_rssi_calibrated.add("esp-a")
+            health = {
+                "rssi": {"connected": True, "calibrated": True},
+                "csi": {"connected": False, "calibrated": False},
+            }
+            for index in range(3):
+                timestamp = now + index * 0.25
+                row = {
+                    "receiver_id": "esp-a",
+                    "bssid": None,
+                    "signal_type": "rssi",
+                    "value": 0.95,
+                    "rssi_dbm": -58,
+                    "connected": True,
+                    "fresh": True,
+                    "calibrated": True,
+                    "ts": timestamp,
+                }
+                engine._last_receiver_rssi_measurements = [row]
+                engine._update_motion_confirmation(
+                    health, [], timestamp, active_sensors={"rssi"})
+
+            self.assertIn(
+                "rssi", engine._confirmation_snapshot["confirmed_sensors"])
+            self.assertIsNone(engine._alarm_notification_ap())
+            engine._refresh_alarm_snapshot(now + 0.6)
+            self.assertTrue(engine.snapshot.alarm_active)
+            alert = next(
+                row for row in store.recent_alert_events()
+                if row["kind"] == "alarm_trigger")
+            self.assertEqual(alert["technology"], "RSSI")
+            self.assertEqual(alert["receiver_id"], "esp-a")
+            self.assertAlmostEqual(alert["motion_score"], 0.95)
+            self.assertIsNone(alert["motion_estimated_location"])
             store.close()
 
     def test_recalibrate_resets_active_rssi_and_csi_baselines(self):
@@ -2041,7 +3791,7 @@ sensing_links:
             "  - id: esp-b\n"
             "    name: ESP receiver B\n"
             "    type: esp32_csi\n"
-            "    location: Office\n"
+            "    location: Test area B\n"
             "    node_id: 8\n"
             "    allowed_sources:\n"
             '      - "192.0.2.11/32"\n'
@@ -2307,6 +4057,11 @@ sensing_links:
             "    receiver: esp-a\n"
             "    measurement: csi\n"
             "    enabled: true\n", "")
+        rssi_topology = rssi_topology.replace(
+            "  - id: esp-rssi\n"
+            "    receiver: esp-a\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
         config = load_topology_from_text(rssi_topology)
         engine = SensingEngine(
             LinuxBackend(access_points=topology_capture_allowlist(config)),
@@ -2406,6 +4161,14 @@ class SensingModeTests(unittest.TestCase):
                 "sample_time": now,
                 "subcarriers": 32,
                 "frequency_mhz": 2437,
+                "ppdu_type": 2,
+                "frame_flags": 2,
+                "last_sequence_advance": 4,
+                "sequence_gap_events": 1,
+                "sequence_missing_frames": 3,
+                "shadow_history_frames": 32,
+                "shadow_log_amplitude_variance": 0.025,
+                "shadow_normalized_change": 0.15,
             }
             return CsiObservation(
                 configured=True, connected=True, fresh=True,
@@ -2495,15 +4258,110 @@ class SensingModeTests(unittest.TestCase):
                 self.assertEqual(snapshot["active_technology"], expected)
                 self.assertIn("rssi", snapshot["technology_diagnostics"])
                 self.assertIn("csi", snapshot["technology_diagnostics"])
-                self.assertGreater(
-                    snapshot["technology_diagnostics"]["csi"][
-                        "healthy_receivers"], 0)
+                if selected == "rssi":
+                    self.assertEqual(
+                        snapshot["technology_diagnostics"]["csi"][
+                            "healthy_receivers"], 1)
+                    self.assertEqual(
+                        len(snapshot["sensor_health"]["csi"]["receiver_health"]),
+                        1)
+                    continue
+                else:
+                    self.assertGreater(
+                        snapshot["technology_diagnostics"]["csi"][
+                            "healthy_receivers"], 0)
                 node_health = snapshot["sensor_health"]["csi"][
                     "receiver_health"][0]
                 self.assertEqual(node_health["receiver_id"], "esp-a")
                 self.assertEqual(node_health["frequency_mhz"], 2437)
+                self.assertEqual(node_health["ppdu_type"], 2)
+                self.assertEqual(node_health["frame_flags"], 2)
+                self.assertEqual(node_health["last_sequence_advance"], 4)
+                self.assertEqual(node_health["sequence_gap_events"], 1)
+                self.assertEqual(node_health["sequence_missing_frames"], 3)
+                self.assertEqual(node_health["shadow_history_frames"], 32)
+                self.assertEqual(
+                    node_health["shadow_log_amplitude_variance"], 0.025)
+                self.assertEqual(node_health["shadow_normalized_change"], 0.15)
                 self.assertTrue(node_health["fresh"])
                 self.assertTrue(node_health["calibrated"])
+
+    def test_esp32_rssi_processes_without_a_linux_rssi_receiver(self):
+        receiver_only = TopologyAndCsiTests.TOPOLOGY.replace(
+            'access_points:\n'
+            '  - id: ap-one\n'
+            '    name: AP one\n'
+            '    location: Test room C\n'
+            '    bssids:\n'
+            '      - "02:00:00:00:00:01"\n'
+            '      - "02:00:00:00:00:02"\n',
+            'access_points:\n')
+        receiver_only = receiver_only.replace(
+            "  - id: laptop\n"
+            "    name: Linux laptop\n"
+            "    type: linux_wifi\n"
+            "    location: Test room C\n"
+            "    interface: wlan0\n", "")
+        receiver_only = receiver_only.replace(
+            "  - id: laptop-rssi\n"
+            "    receiver: laptop\n"
+            "    measurement: rssi\n"
+            "    enabled: true\n", "")
+        config = load_topology_from_text(receiver_only)
+
+        class EspRssiOnly:
+            def set_node_configurations(self, *_args):
+                pass
+
+            def read(self):
+                return CsiObservation(
+                    configured=True, connected=True, fresh=True,
+                    calibrated=True, calibration_state="ready",
+                    signal_quality=0.8, motion_score=0.0,
+                    sample_age=0.0, node_count=1, subcarriers=32,
+                    accepted_frames=1,
+                    measurements=[{
+                        "node_id": 7,
+                        "connected": True,
+                        "fresh": True,
+                        "calibrated": True,
+                        "sample_time": time.monotonic(),
+                        "sample_age": 0.0,
+                        "rssi_dbm": -61,
+                        "noise_floor_dbm": -96,
+                        "signal_quality": 0.8,
+                        "frequency_mhz": 2437,
+                    }])
+
+        with tempfile.TemporaryDirectory() as directory:
+            settings = SensingSettingsStore(
+                os.path.join(directory, "sensing-settings.json"))
+            settings.save_receiver_mode("esp-a", "rssi")
+            store = Store(os.path.join(directory, "signals.db"))
+            engine = SensingEngine(
+                NoRssiBackend(), store=store, topology_config=config,
+                sensing_settings_store=settings, csi_backend=EspRssiOnly(),
+                calibrate_seconds=0, control_enabled=True)
+            engine.set_sensing_mode("rssi")
+            engine._stop = self._OneTick()
+            try:
+                with mock.patch("ravenscope.engine.time.sleep"):
+                    engine._run()
+                snapshot = engine.get_snapshot()
+                self.assertEqual(engine._rssi_receiver_ids, [])
+                self.assertEqual(snapshot["active_technology"], "rssi")
+                self.assertTrue(snapshot["sensor_health"]["rssi"]["connected"])
+                self.assertEqual(
+                    snapshot["sensor_health"]["rssi"]["receiver_health"][0][
+                        "rssi_dbm"], -61)
+                history = store.signal_history(
+                    time.time() - 10, time.time() + 1, points=20)
+                self.assertEqual(len(history), 1)
+                self.assertEqual(history[0]["signal_type"], "rssi")
+                self.assertEqual(history[0]["attribution_level"], "receiver")
+                self.assertEqual(history[0]["mean_rssi_dbm"], -61)
+            finally:
+                store.close()
 
     def test_process_confirmation_ignores_inactive_sensor_evidence(self):
         engine = SensingEngine(select_backend("simulate"), control_enabled=True)
@@ -3122,19 +4980,19 @@ class DspEngineAndStoreTests(unittest.TestCase):
         eng._process(Sample(
             ts=now,
             links={bssid: -55.0},
-            physical_aps={bssid: "Living room"},
+            physical_aps={bssid: "Test room B"},
             bands={bssid: "5 GHz"},
             frequencies_mhz={bssid: 5180},
             primary=bssid,
         ), calibrating=True)
         link = eng.get_snapshot()["links"][0]
-        self.assertEqual(link["physical_ap"], "Living room")
+        self.assertEqual(link["physical_ap"], "Test room B")
         self.assertEqual(link["band"], "5 GHz")
         replacement = "AA:BB:CC:00:00:02"
         eng._process(Sample(
             ts=now + 0.01,
             links={replacement: -56.0},
-            physical_aps={replacement: "Living room"},
+            physical_aps={replacement: "Test room B"},
             bands={replacement: "5 GHz"},
             frequencies_mhz={replacement: 5200},
             primary=replacement,
@@ -3450,12 +5308,109 @@ class DspEngineAndStoreTests(unittest.TestCase):
                             "PRAGMA table_info(signal_link_samples)")
                     }
                     migrated = store._conn.execute(
-                        "SELECT attribution_level,protocol,node_id "
+                        "SELECT attribution_level,protocol,node_id,motion_score "
                         "FROM signal_link_samples").fetchone()
                 self.assertEqual(columns["bssid"][3], 0)
                 self.assertEqual(columns["access_point_id"][3], 0)
                 self.assertEqual(
-                    migrated, ("transmitter", "", None))
+                    migrated, ("transmitter", "", None, None))
+                history = store.signal_history(999, 1001)
+                self.assertEqual(len(history), 1)
+                self.assertEqual(history[0]["motion_score"], 0.2)
+                self.assertIsNone(history[0]["min_frequency_mhz"])
+                self.assertIsNone(history[0]["mean_log_amplitude_delta"])
+                self.assertIsNone(history[0]["min_ppdu_type"])
+                self.assertIsNone(history[0]["min_frame_flags"])
+                self.assertEqual(history[0]["sequence_diagnostic_samples"], 0)
+            finally:
+                store.close()
+
+    def test_store_prunes_expired_signal_history_before_rebuild_migration(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = os.path.join(td, "pruned-migration.db")
+            now = time.time()
+            conn = sqlite3.connect(db)
+            conn.execute("""
+                CREATE TABLE signal_link_samples (
+                    ts REAL NOT NULL,
+                    link_id TEXT NOT NULL,
+                    access_point_id TEXT NOT NULL,
+                    bssid TEXT NOT NULL,
+                    receiver_id TEXT NOT NULL,
+                    receiver_name TEXT NOT NULL,
+                    receiver_location TEXT NOT NULL,
+                    signal_type TEXT NOT NULL,
+                    value REAL NOT NULL,
+                    baseline REAL,
+                    quality REAL,
+                    metric TEXT NOT NULL,
+                    unit TEXT NOT NULL,
+                    PRIMARY KEY (ts, link_id)
+                )
+            """)
+            for ts in (now - 2 * 86400, now - 3600):
+                conn.execute(
+                    "INSERT INTO signal_link_samples VALUES "
+                    "(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (ts, f"receiver|{ts}", "ap-1",
+                     "02:00:00:00:00:01", "receiver", "Receiver", "Room",
+                     "csi", 0.2, 0.1, 0.8, "motion_score", "score"))
+            conn.commit()
+            conn.close()
+
+            store = Store(db, retention_days=1)
+            try:
+                with store._lock:
+                    rows = store._conn.execute(
+                        "SELECT ts FROM signal_link_samples").fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertAlmostEqual(rows[0][0], now - 3600)
+            finally:
+                store.close()
+
+    def test_store_marks_legacy_fingerprint_signatures_as_version_one(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = os.path.join(td, "legacy-fingerprint-schema.db")
+            conn = sqlite3.connect(db)
+            conn.executescript("""
+                CREATE TABLE fingerprint_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    room_id TEXT NOT NULL,
+                    activity TEXT NOT NULL,
+                    started_at REAL NOT NULL,
+                    ended_at REAL,
+                    status TEXT NOT NULL
+                );
+                CREATE TABLE fingerprint_features (
+                    session_id TEXT NOT NULL,
+                    ts REAL NOT NULL,
+                    receiver_id TEXT NOT NULL,
+                    transmitter_bssid TEXT NOT NULL,
+                    measurement_type TEXT NOT NULL,
+                    feature_name TEXT NOT NULL,
+                    value REAL NOT NULL,
+                    path_signature TEXT NOT NULL,
+                    PRIMARY KEY (
+                        session_id, ts, receiver_id, transmitter_bssid,
+                        measurement_type, feature_name
+                    )
+                );
+                INSERT INTO fingerprint_sessions VALUES
+                    ('legacy', 'Test room C', 'MOTION', 1000, 1100, 'complete');
+                INSERT INTO fingerprint_features VALUES
+                    ('legacy', 1050, 'esp-a', '02:00:00:00:00:01',
+                     'csi', 'motion_score', 0.4, 'legacy-signature');
+            """)
+            conn.commit()
+            conn.close()
+
+            store = Store(db, retention_days=0)
+            try:
+                rows = store.fingerprint_feature_rows()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["path_signature"],
+                                 "legacy-signature")
+                self.assertEqual(rows[0]["path_signature_version"], 1)
             finally:
                 store.close()
 
@@ -3471,6 +5426,9 @@ class DspEngineAndStoreTests(unittest.TestCase):
                 measurements.append({
                     "ts": ts, "bssid": bssid, "signal_type": "rssi",
                     "value": raw, "baseline": baseline, "quality": 0.8,
+                    "rssi_dbm": int(raw),
+                    "rssi_baseline_dbm": baseline,
+                    "rssi_deviation_db": raw - baseline,
                     "metric": "rssi", "unit": "dBm",
                     "link_id": f"receiver-1|{bssid}|rssi",
                     "access_point_id": "ap-1",
@@ -3488,10 +5446,158 @@ class DspEngineAndStoreTests(unittest.TestCase):
             self.assertNotEqual(points[0]["segment_id"], points[1]["segment_id"])
             self.assertAlmostEqual(points[0]["baseline"], -62.25)
             self.assertAlmostEqual(points[0]["deviation"], 2.75)
+            self.assertAlmostEqual(
+                points[0]["mean_rssi_baseline_dbm"], -62.25)
+            self.assertAlmostEqual(points[0]["mean_rssi_deviation_db"], 2.75)
+            self.assertAlmostEqual(
+                points[1]["mean_rssi_baseline_dbm"], -61.0)
+            self.assertAlmostEqual(points[1]["mean_rssi_deviation_db"], 6.0)
             self.assertEqual(points[0]["unit"], "dBm")
             self.assertEqual(points[0]["ap_name"], "Example AP")
             self.assertEqual(points[0]["location"], "Example location")
             self.assertEqual(points[0]["receiver_id"], "receiver-1")
+            store.close()
+
+    def test_csi_history_preserves_score_diagnostics_and_frequency_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "csi-diagnostics.db"))
+            rows = []
+            for ts, frequency, delta, changes in (
+                    (3000.0, 2437, 0.05, 4),
+                    (3000.5, 2462, 0.50, 5)):
+                rows.append({
+                    "ts": ts,
+                    "link_id": "esp-a|receiver-level|csi",
+                    "access_point_id": None,
+                    "bssid": None,
+                    "receiver_id": "esp-a",
+                    "receiver_name": "ESP receiver",
+                    "receiver_location": "Room",
+                    "signal_type": "csi",
+                    "attribution_level": "receiver",
+                    "protocol": "ADR-018",
+                    "node_id": 7,
+                    "value": 0.0 if delta < 0.1 else 1.0,
+                    "baseline": None,
+                    "quality": 0.9,
+                    "metric": "motion_score",
+                    "unit": "score (0–1)",
+                    "frequency_mhz": frequency,
+                    "rssi_dbm": -45 if ts == 3000.0 else -49,
+                    "noise_floor_dbm": -95 if ts == 3000.0 else -96,
+                    "log_amplitude_delta_p10": (
+                        0.01 if ts == 3000.0 else 0.20),
+                    "log_amplitude_delta_p90": (
+                        0.10 if ts == 3000.0 else 0.60),
+                    "log_amplitude_delta_max": (
+                        0.20 if ts == 3000.0 else 0.80),
+                    "shadow_history_frames": (
+                        32 if ts == 3000.0 else 1),
+                    "shadow_log_amplitude_variance": (
+                        0.04 if ts == 3000.0 else None),
+                    "shadow_normalized_change": (
+                        0.12 if ts == 3000.0 else None),
+                    "shadow_phase_circular_variance": (
+                        0.02 if ts == 3000.0 else None),
+                    "shadow_phase_change_rms": (
+                        0.03 if ts == 3000.0 else None),
+                    "shadow_phase_valid_subcarriers": (
+                        32 if ts == 3000.0 else 31),
+                    "ppdu_type": 0 if ts == 3000.0 else 2,
+                    "antennas": 1 if ts == 3000.0 else 2,
+                    "subcarriers": 32 if ts == 3000.0 else 16,
+                    "previous_antennas": None if ts == 3000.0 else 1,
+                    "previous_subcarriers": None if ts == 3000.0 else 32,
+                    "previous_frequency_mhz": (
+                        None if ts == 3000.0 else 2437),
+                    "previous_ppdu_type": None if ts == 3000.0 else 0,
+                    "previous_frame_flags": None if ts == 3000.0 else 0,
+                    "comparison_shape_changed": (
+                        None if ts == 3000.0 else True),
+                    "comparison_metadata_changed": (
+                        None if ts == 3000.0 else True),
+                    "comparison_change_fields": (
+                        None if ts == 3000.0 else
+                        ["antenna_count", "subcarriers"]),
+                    "log_amplitude_delta": delta,
+                    "calibration_noise_floor": 0.04,
+                    "motion_delta_threshold": 0.071,
+                    "motion_delta_saturation": 0.411,
+                    "frequency_change_count": changes,
+                    "frame_flags": 0 if ts == 3000.0 else 0x01,
+                    "last_sequence_advance": (
+                        None if ts == 3000.0 else 3),
+                    "sequence_gap_events": 0 if ts == 3000.0 else 1,
+                    "sequence_missing_frames": 0 if ts == 3000.0 else 2,
+                })
+            inserted = store.log_signal_measurements(
+                rows, [("esp-a", None, "csi")])
+            self.assertEqual(inserted, 2)
+
+            history = store.signal_history(
+                2999, 3001, points=1, stale_after=2)
+            self.assertEqual(len(history), 1)
+            row = history[0]
+            self.assertEqual(row["min_frequency_mhz"], 2437)
+            self.assertEqual(row["max_frequency_mhz"], 2462)
+            self.assertEqual(row["frequency_change_count"], 5)
+            self.assertEqual(row["frequency_changes"], 1)
+            self.assertAlmostEqual(row["mean_log_amplitude_delta"], 0.275)
+            self.assertAlmostEqual(row["mean_log_amplitude_delta_p10"], 0.105)
+            self.assertAlmostEqual(row["mean_log_amplitude_delta_p90"], 0.35)
+            self.assertAlmostEqual(row["max_log_amplitude_delta_max"], 0.80)
+            self.assertEqual(row["max_shadow_history_frames"], 32)
+            self.assertAlmostEqual(
+                row["mean_shadow_log_amplitude_variance"], 0.04)
+            self.assertAlmostEqual(
+                row["max_shadow_log_amplitude_variance"], 0.04)
+            self.assertEqual(row["shadow_variance_samples"], 1)
+            self.assertAlmostEqual(row["mean_shadow_normalized_change"], 0.12)
+            self.assertAlmostEqual(row["max_shadow_normalized_change"], 0.12)
+            self.assertAlmostEqual(
+                row["mean_shadow_phase_circular_variance"], 0.02)
+            self.assertAlmostEqual(
+                row["max_shadow_phase_circular_variance"], 0.02)
+            self.assertEqual(row["shadow_phase_variance_samples"], 1)
+            self.assertAlmostEqual(row["mean_shadow_phase_change_rms"], 0.03)
+            self.assertAlmostEqual(row["max_shadow_phase_change_rms"], 0.03)
+            self.assertEqual(row["mean_shadow_phase_valid_subcarriers"], 31.5)
+            self.assertEqual(row["max_shadow_phase_valid_subcarriers"], 32)
+            self.assertEqual(row["min_csi_rssi_dbm"], -49)
+            self.assertEqual(row["max_csi_rssi_dbm"], -45)
+            self.assertEqual(row["min_csi_noise_floor_dbm"], -96)
+            self.assertEqual(row["max_csi_noise_floor_dbm"], -95)
+            self.assertAlmostEqual(row["mean_calibration_noise_floor"], 0.04)
+            self.assertAlmostEqual(row["mean_motion_delta_threshold"], 0.071)
+            self.assertAlmostEqual(row["mean_motion_delta_saturation"], 0.411)
+            self.assertEqual(row["min_frame_flags"], 0)
+            self.assertEqual(row["max_frame_flags"], 0x01)
+            self.assertEqual(row["frame_flag_samples"], 2)
+            self.assertEqual(row["nonzero_frame_flag_samples"], 1)
+            self.assertEqual(row["min_ppdu_type"], 0)
+            self.assertEqual(row["max_ppdu_type"], 2)
+            self.assertEqual(row["ppdu_type_samples"], 2)
+            self.assertEqual(row["min_antenna_count"], 1)
+            self.assertEqual(row["max_antenna_count"], 2)
+            self.assertEqual(row["min_subcarriers"], 16)
+            self.assertEqual(row["max_subcarriers"], 32)
+            self.assertEqual(row["min_previous_antennas"], 1)
+            self.assertEqual(row["max_previous_antennas"], 1)
+            self.assertEqual(row["min_previous_subcarriers"], 32)
+            self.assertEqual(row["max_previous_subcarriers"], 32)
+            self.assertEqual(row["min_previous_frequency_mhz"], 2437)
+            self.assertEqual(row["max_previous_frequency_mhz"], 2437)
+            self.assertEqual(row["comparison_shape_changes"], 1)
+            self.assertEqual(row["comparison_metadata_changes"], 1)
+            self.assertEqual(row["comparison_metadata_samples"], 1)
+            self.assertEqual(
+                row["comparison_change_fields"],
+                '["antenna_count","subcarriers"]')
+            self.assertEqual(row["min_sequence_advance"], 3)
+            self.assertEqual(row["max_sequence_advance"], 3)
+            self.assertEqual(row["sequence_diagnostic_samples"], 2)
+            self.assertEqual(row["sequence_gap_events"], 1)
+            self.assertEqual(row["sequence_missing_frames"], 2)
             store.close()
 
     def test_signal_history_is_separate_by_sensor_unit_and_paginates(self):
@@ -3675,14 +5781,14 @@ class ServerAndDashboardTests(unittest.TestCase):
         with engine._lock:
             engine.snapshot.armed = True
             engine.snapshot.fingerprint = {
-                "decision": "localized", "room_id": "Kitchen",
+                "decision": "localized", "room_id": "Test room A",
             }
         armed = json.loads(self._dispatch_get(
             handler_cls, "/api/monitoring").split(b"\r\n\r\n", 1)[1])
         self.assertEqual(armed, {
             "armed": True,
             "monitor_state": MOTION,
-            "motion_estimated_location": "Kitchen",
+            "motion_estimated_location": "Test room A",
         })
 
         with engine._lock:
@@ -3698,11 +5804,14 @@ class ServerAndDashboardTests(unittest.TestCase):
             store.log_event(
                 time.time(), "activity_transition",
                 "EMPTY->MOTION", armed=True,
-                motion_estimated_location="Kitchen")
+                motion_estimated_location="Test room A")
             store.log_event(
                 time.time() + 1, "location_transition",
-                "UNKNOWN->Kitchen", armed=True,
-                motion_estimated_location="Kitchen")
+                "UNKNOWN->Test room A", armed=True,
+                motion_estimated_location="Test room A")
+            store.log_event(
+                time.time() + 2, "transition", "ACTIVE->STILL",
+                armed=False)
             handler_cls = type("ActivityHistoryHandler", (_Handler,), {
                 "engine": engine, "store": store,
             })
@@ -3711,12 +5820,15 @@ class ServerAndDashboardTests(unittest.TestCase):
             by_kind = {row["kind"]: row for row in payload["alerts"]}
             row = by_kind["activity_transition"]
             location = by_kind["location_transition"]
+            room_state = by_kind["transition"]
             self.assertEqual(row["detail"], "EMPTY->MOTION")
             self.assertIs(row["armed"], True)
-            self.assertEqual(row["motion_estimated_location"], "Kitchen")
+            self.assertEqual(row["motion_estimated_location"], "Test room A")
+            self.assertEqual(room_state["detail"], "ACTIVE->STILL")
+            self.assertIs(room_state["armed"], False)
             self.assertEqual(
-                location["motion_estimated_location"], "Kitchen")
-            self.assertEqual(location["detail"], "UNKNOWN->Kitchen")
+                location["motion_estimated_location"], "Test room A")
+            self.assertEqual(location["detail"], "UNKNOWN->Test room A")
             self.assertNotIn("sent", row)
             self.assertNotIn("delivery_reason", row)
             self.assertIn("T", row["timestamp"])
@@ -3752,9 +5864,9 @@ class ServerAndDashboardTests(unittest.TestCase):
                         sensing_mode="rssi", active_technology="rssi",
                         configured_mode="rssi")
 
-            process("Kitchen", now)
-            process("Kitchen", now + 0.4)
-            process("Living Room", now + 0.8)
+            process("Test room A", now)
+            process("Test room A", now + 0.4)
+            process("Example room B", now + 0.8)
 
             location_events = [
                 row for row in reversed(store.recent_alert_events())
@@ -3762,13 +5874,13 @@ class ServerAndDashboardTests(unittest.TestCase):
             ]
             self.assertEqual(
                 [row["detail"] for row in location_events],
-                ["UNKNOWN->Kitchen", "Kitchen->Living Room"])
+                ["UNKNOWN->Test room A", "Test room A->Example room B"])
             self.assertEqual(
                 [row["motion_estimated_location"] for row in location_events],
-                ["Kitchen", "Living Room"])
+                ["Test room A", "Example room B"])
             self.assertEqual(
                 engine.get_monitoring()["motion_estimated_location"],
-                "Living Room")
+                "Example room B")
             store.close()
 
     def test_recalibrate_pair_api_accepts_rssi_and_receiver_level_csi(self):
@@ -3808,6 +5920,40 @@ class ServerAndDashboardTests(unittest.TestCase):
             self.assertIn(b"200 OK", response.splitlines()[0])
         self.assertEqual(csi.reset_routes, [(7,)])
 
+    def test_csi_algorithm_api_validates_and_forwards_receiver_selection(self):
+        class FakeEngine:
+            control_enabled = True
+
+            def __init__(self):
+                self.calls = []
+
+            def set_csi_algorithm(self, receiver_id, algorithm):
+                if algorithm not in ("ravenscope", "ruview_reference"):
+                    raise ValueError(
+                        "CSI algorithm must be ravenscope or ruview_reference")
+                self.calls.append((receiver_id, algorithm))
+                return {"receiver_id": receiver_id, "csi_algorithm": algorithm}
+
+        engine = FakeEngine()
+        handler_cls = type("CsiAlgorithmHandler", (_Handler,), {
+            "engine": engine, "store": None, "control_password": None,
+        })
+        response = self._dispatch_post(
+            handler_cls, "/api/csi-algorithm", {
+                "receiver_id": "esp-a",
+                "algorithm": "ruview_reference",
+            })
+        self.assertIn(b"200 OK", response.splitlines()[0])
+        self.assertEqual(engine.calls, [("esp-a", "ruview_reference")])
+
+        invalid = self._dispatch_post(
+            handler_cls, "/api/csi-algorithm", {
+                "receiver_id": "esp-a",
+                "algorithm": "unknown",
+            })
+        self.assertIn(b"400 Bad Request", invalid.splitlines()[0])
+        self.assertEqual(engine.calls, [("esp-a", "ruview_reference")])
+
     def test_http_endpoints_and_dashboard_regressions(self):
         with tempfile.TemporaryDirectory() as td:
             store = Store(os.path.join(td, "srv.db"))
@@ -3836,19 +5982,60 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn('id="arm-toggle"', html)
                 self.assertIn("showArmControl", html)
                 self.assertIn("fetchControlled('/api/control'", html)
+                self.assertIn("CSI motion algorithm", html)
+                self.assertIn("/api/csi-algorithm", html)
+                self.assertIn("preserveSensorCards", html)
+                self.assertIn("updateSensorCardTelemetry", html)
+                self.assertIn("const visibleReceivers=receivers;", html)
+                self.assertIn("const receiverLinks=allLinks.filter(", html)
+                self.assertIn("rssi_baseline_dbm", html)
+                self.assertIn("mean_rssi_deviation_db", html)
+                self.assertIn("raw_rssi_dbm", html)
+                self.assertIn("Frame RSSI", html)
+                self.assertIn("ruview_reference", html)
                 self.assertIn('id="control-password" type="password"', html)
                 self.assertIn('id="control-password-eye"', html)
                 self.assertIn("Incorrect password. Please try again.", html)
                 self.assertIn("RSSI emitter routes", html)
                 for tab in (
-                        "live", "signals", "rooms", "sensors", "calibration",
-                        "settings", "diagnostics"):
+                        "overview", "signals", "rooms", "history", "settings"):
                     self.assertIn(f'id="tab-button-{tab}"', html)
                     self.assertIn(f'id="tab-{tab}"', html)
+                for tab in (
+                        "detection", "receivers", "calibration", "alarms",
+                        "diagnostics"):
+                    self.assertIn(f'id="settings-tab-button-{tab}"', html)
+                    self.assertIn(f'id="settings-tab-{tab}"', html)
                 self.assertIn('id="scope-bssid-status"', html)
                 self.assertIn("configuredBssidInventory", html)
                 self.assertIn("function radarLinksForSnapshot", html)
                 self.assertIn("function radarDotIntensity", html)
+                self.assertIn("function radarRssiValue(row)", html)
+                self.assertIn("radio_readings:radioReadings", html)
+                self.assertIn("RSSI by radio:", html)
+                self.assertIn("frameRssiContext", html)
+                self.assertIn(
+                    "receiver-level; not assigned to this AP", html)
+                self.assertIn("activeMode==='rssi'?[]", html)
+                self.assertIn(
+                    "no fresh AP-specific RSSI measurement", html)
+                self.assertIn("function receiverSupportedMeasurements(receiver)", html)
+                self.assertIn(
+                    "receiver.measurements?.[measurement]?.supported===true",
+                    html)
+                self.assertIn("/api/receiver-measurements", html)
+                self.assertIn(
+                    "saveReceiverMeasurement(receiver.id,measurement,toggle.checked)",
+                    html)
+                self.assertIn("receiverCsiCalibrationDiagnostic(receiver,d)", html)
+                self.assertNotIn('data-control-kind="receiver-mode"', html)
+                self.assertNotIn("Combined · CSI + RSSI", html)
+                startup = html.split(
+                    "renderHeat(new Array(24).fill(0));", 1)[1]
+                self.assertLess(
+                    startup.index("connect();"),
+                    startup.index("loadHistory(true);"))
+                self.assertNotIn("loadHistory(true).finally", html)
                 self.assertIn("monitoringTechnologies(snapshot)", html)
                 self.assertIn("const receiverRows=rows;", html)
                 csi_scope = html.split("const csiLinks=", 1)[1].split(
@@ -3881,8 +6068,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("requestPairRecalibration", html)
                 self.assertIn('id="calibration-pair-list"', html)
                 self.assertIn("calibration_paths", html)
-                self.assertIn("receiver-level · transmitter unknown", html)
-                self.assertIn("ADR-018 · transmitter BSSID unknown", html)
+                self.assertIn("receiver-level · emitter unknown", html)
+                self.assertIn("ADR-018 · emitter BSSID unknown", html)
                 self.assertIn("recalibration_supported", html)
                 self.assertIn("Recalibrate pair", html)
                 self.assertIn("button.disabled=!pair.enabled||!pair.supported", html)
@@ -3920,7 +6107,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("shown independently from motion.", html)
                 self.assertIn("showAlarmSettings", html)
                 self.assertIn(
-                    ">Alarm &amp; Activity History</button>", html)
+                    ">Alarms &amp; Integrations</button>", html)
                 self.assertIn("Alarm trigger confirmation", html)
                 self.assertIn(
                     "separate from Room-state thresholds", html)
@@ -3945,7 +6132,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                     "required_coverage_seconds", html)
                 self.assertIn("showSensingMode", html)
                 self.assertIn("showMotionThresholdSettings", html)
-                self.assertIn("saveMotionThresholds", html)
+                self.assertIn("autosaveMotionThresholds", html)
                 self.assertIn("resetMotionThresholds", html)
                 for field in (
                         "rssi-still-enter", "rssi-motion-enter",
@@ -3962,19 +6149,24 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("Effective set (", html)
                 self.assertIn("renderTechnologyComparison", html)
                 apply_mode = html.split(
-                    "async function applySensingMode(){", 1)[1].split(
+                    "function autosaveSensingMode(){", 1)[1].split(
                         "\n}", 1)[0]
                 self.assertLess(
                     apply_mode.index("const requestedMode="),
-                    apply_mode.index("sensingModePending=true"))
+                    apply_mode.index("sensingModeDraft=payload"))
                 self.assertIn("mode:requestedMode", apply_mode)
                 self.assertIn("fallback_priority:requestedPriority", apply_mode)
+                self.assertIn("schedule(payload,{immediate:true})", apply_mode)
                 self.assertIn('id="sensing-mode-select"', html)
                 self.assertIn('id="technology-comparison"', html)
                 self.assertIn('id="simulate-failure"', html)
                 self.assertIn('id="sensor-cards"', html)
                 self.assertIn('id="advanced-sensor-config"', html)
-                self.assertIn("Advanced Sensor Configuration", html)
+                self.assertIn("Advanced Receiver &amp; Emitter Configuration", html)
+                self.assertIn("Receiver availability", html)
+                self.assertIn(
+                    'data-settings-tab="receivers">Receivers &amp; Emitters</button>',
+                    html)
                 self.assertIn("saveSensorAvailability", html)
                 self.assertIn("receiverLinkCount>1", html)
                 self.assertIn("links.length===1", html)
@@ -3986,7 +6178,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn(
                     ".sensor-advanced-content{grid-template-columns:1fr}",
                     html)
-                self.assertNotIn("async function saveReceiver", html)
+                self.assertIn("async function saveReceiverMeasurement", html)
+                self.assertIn("sensor-measurement-panel", html)
                 self.assertIn("saveBssidEnabled", html)
                 self.assertIn("postControlledJson", html)
                 self.assertIn("renderMeasurements", html)
@@ -4002,13 +6195,15 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("Individual sensing links", html)
                 self.assertIn("does not identify the source of a CSI frame", html)
                 self.assertIn("7-day average · by hour", html)
-                self.assertLess(html.index('id="tab-button-live"'),
+                self.assertLess(html.index('id="tab-button-overview"'),
                                 html.index('id="tab-button-signals"'))
                 self.assertLess(html.index('id="tab-button-rooms"'),
-                                html.index('id="tab-button-sensors"'))
+                                html.index('id="tab-button-history"'))
+                self.assertLess(html.index('id="tab-button-history"'),
+                                html.index('id="tab-button-settings"'))
                 self.assertNotIn("legacy · receiver unknown", html)
                 self.assertNotIn("graph-legacy-note", html)
-                self.assertIn("All series", html)
+                self.assertIn("Select all series", html)
                 self.assertIn("calibrationDurationKnown", html)
                 self.assertIn("calib-sweep", html)
                 self.assertIn("waiting for enough samples", html)
@@ -4102,6 +6297,40 @@ class ServerAndDashboardTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_global_hybrid_score_history_is_range_bounded_and_gap_aware(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "global-hybrid.db"))
+            try:
+                for ts, energy, mode in (
+                        (1000.0, 0.0, "hybrid"),
+                        (1001.0, 0.4, "hybrid"),
+                        (1004.0, 0.9, "rssi"),
+                        (1010.0, 0.8, "hybrid"),
+                        (1011.0, 0.3, "csi")):
+                    store.log_sample(
+                        ts, energy, "MOTION", 1, sensing_mode=mode,
+                        min_interval=0)
+
+                self.assertEqual(
+                    store.global_hybrid_score_bounds(), (1000.0, 1010.0))
+                rows = store.global_hybrid_score_history(
+                    999, 1012, points=20)
+                self.assertEqual(
+                    [row["motion_score"] for row in rows], [0.0, 0.4, 0.8])
+                self.assertEqual(
+                    [row["segment_id"] for row in rows], [1, 1, 2])
+                self.assertEqual(
+                    [row["count"] for row in rows], [1, 1, 1])
+                self.assertEqual(
+                    [row["motion_score"] for row in
+                     store.global_hybrid_score_history(999, 1002, points=20)],
+                    [0.0, 0.4])
+                self.assertEqual(
+                    store.global_hybrid_score_history(1002, 1008, points=20),
+                    [])
+            finally:
+                store.close()
+
     def test_signal_history_api_is_range_bounded_and_uses_utc_epochs(self):
         with tempfile.TemporaryDirectory() as td:
             store = Store(os.path.join(td, "signal-api.db"))
@@ -4119,6 +6348,12 @@ class ServerAndDashboardTests(unittest.TestCase):
                 "receiver_id": "receiver-1", "receiver_name": "Receiver",
                 "receiver_location": "Receiver room",
             }], [route])
+            store.log_sample(
+                now - 4, 0.43, "MOTION", 2, sensing_mode="hybrid",
+                min_interval=0)
+            store.log_sample(
+                now - 3, 0.81, "MOTION", 2, sensing_mode="csi",
+                min_interval=0)
             engine = SensingEngine(select_backend("simulate"), store=store)
             handler_cls = type("SignalHistoryHandler", (_Handler,), {
                 "engine": engine, "store": store,
@@ -4131,12 +6366,77 @@ class ServerAndDashboardTests(unittest.TestCase):
             self.assertEqual(payload["signals"][0]["bssid"], bssid)
             self.assertEqual(payload["signals"][0]["unit"], "dBm")
             self.assertEqual(payload["signals"][0]["receiver_id"], "receiver-1")
+            self.assertEqual(
+                [row["motion_score"] for row in
+                 payload["global_hybrid_scores"]], [0.43])
             self.assertLessEqual(payload["end"], time.time())
             self.assertEqual(payload["oldest_ts"], payload["signals"][0]["ts"])
+            self.assertAlmostEqual(payload["newest_ts"], now - 4, delta=0.01)
             invalid = self._dispatch_get(
                 handler_cls,
                 f"/api/signal-history?start={now-90002}&end={now}&points=10")
             self.assertIn(b"400 Bad Request", invalid.splitlines()[0])
+            store.close()
+
+    def test_signal_graph_event_projection_keeps_diagnostics_and_receiver_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(os.path.join(td, "graph-events.db"))
+            now = time.time()
+            store.log_event(
+                now - 0.4, "calibration_persisted",
+                json.dumps({
+                    "event": "calibration_persisted",
+                    "receiver_identity": {"receiver_id": "receiver-a"},
+                }))
+            store.log_event(
+                now - 0.3, "calibration_started",
+                json.dumps({
+                    "event": "calibration_started",
+                    "receiver_identity": {"receiver_id": "receiver-a"},
+                    "measurement_technology": "csi",
+                }))
+            store.log_event(
+                now - 0.2, "sensing_mode_changed",
+                "CSI-only selected")
+            store.log_event(
+                now - 0.1, "alarm_trigger",
+                json.dumps({"receiver_id": "receiver-b"}))
+            store.log_event(now, "transition", "EMPTY->MOTION")
+
+            graph_events = store.graph_events_between(now - 1, now + 1)
+            self.assertEqual(
+                [event["kind"] for event in graph_events],
+                ["calibration_started", "alarm_trigger", "transition"])
+            self.assertEqual(
+                graph_events[0]["receiver_id"], "receiver-a")
+            self.assertEqual(
+                graph_events[0]["technology"], "csi")
+            self.assertEqual(
+                graph_events[1]["receiver_id"], "receiver-b")
+            self.assertEqual(len({event["id"] for event in graph_events}), 3)
+
+            # Internal persistence and mode diagnostics remain in durable
+            # history; only the graph projection omits them.
+            stored_kinds = [
+                row[1] for row in store.events_between(now - 1, now + 1)
+            ]
+            self.assertIn("calibration_persisted", stored_kinds)
+            self.assertIn("sensing_mode_changed", stored_kinds)
+
+            engine = SensingEngine(select_backend("simulate"), store=store)
+            handler_cls = type("GraphEventHandler", (_Handler,), {
+                "engine": engine, "store": store,
+            })
+            response = self._dispatch_get(
+                handler_cls,
+                f"/api/signal-history?start={now-1}&end={now}&points=10")
+            self.assertIn(b"200 OK", response.splitlines()[0])
+            payload = json.loads(response.split(b"\r\n\r\n", 1)[1])
+            self.assertEqual(
+                [event["kind"] for event in payload["events"]],
+                ["calibration_started", "alarm_trigger", "transition"])
+            self.assertEqual(
+                payload["events"][0]["receiver_id"], "receiver-a")
             store.close()
 
     def test_arm_api_requires_auth_persists_state_and_keeps_health_independent(self):
@@ -4575,6 +6875,75 @@ class ServerAndDashboardTests(unittest.TestCase):
         self.assertEqual(
             snapshot["motion_thresholds"]["csi_motion_enter"], 0.44)
 
+    def test_unchanged_ordinary_settings_do_not_save_or_reset_state(self):
+        class Settings:
+            def __init__(self):
+                self.mode_saves = 0
+                self.threshold_saves = 0
+                self.alarm_saves = 0
+
+            def save_mode(self, *_args):
+                self.mode_saves += 1
+
+            def save_room_thresholds(self, *_args):
+                self.threshold_saves += 1
+
+            def save(self, *_args):
+                self.alarm_saves += 1
+
+        class EventStore:
+            def __init__(self):
+                self.events = []
+
+            def log_event(self, *event, **_kwargs):
+                self.events.append(event)
+
+        settings = Settings()
+        event_store = EventStore()
+        engine = SensingEngine(select_backend("simulate"), control_enabled=True)
+        engine.sensing_settings_store = settings
+        engine.alarm_settings_store = settings
+        engine.store = event_store
+
+        engine.set_sensing_mode("rssi", engine.fallback_priority)
+        saved_counts = (
+            settings.mode_saves, settings.threshold_saves,
+            settings.alarm_saves)
+        event_count = len(event_store.events)
+        resets = []
+        original_reset = engine._reset_decision_state
+        engine._reset_decision_state = lambda *args, **kwargs: (
+            resets.append(args), original_reset(*args, **kwargs))[1]
+        engine.set_sensing_mode("rssi", engine.fallback_priority)
+        self.assertEqual(settings.mode_saves, saved_counts[0])
+        self.assertEqual(len(event_store.events), event_count)
+        self.assertEqual(resets, [])
+
+        thresholds = engine.get_snapshot()["motion_thresholds"][
+            "technology_thresholds"]
+        payload = {
+            f"{technology}_{boundary}": thresholds[technology][boundary]
+            for technology in ("rssi", "csi")
+            for boundary in ("still_enter", "motion_enter", "active_enter")
+        }
+        engine.room._pending = "preserve-this-state"
+        event_count = len(event_store.events)
+        engine.set_motion_thresholds(payload)
+        self.assertEqual(engine.room._pending, "preserve-this-state")
+        self.assertEqual(settings.threshold_saves, saved_counts[1])
+        self.assertEqual(len(event_store.events), event_count)
+
+        alarm = engine.get_snapshot()["alarm_settings"]
+        event_count = len(event_store.events)
+        engine.set_alarm_settings({
+            "sensitivity": alarm["sensitivity"],
+            "motion_confirmation_seconds":
+                alarm["motion_confirmation_seconds"],
+            "motion_confirmation_peaks": alarm["motion_confirmation_peaks"],
+        })
+        self.assertEqual(settings.alarm_saves, saved_counts[2])
+        self.assertEqual(len(event_store.events), event_count)
+
     def test_sensing_mode_and_diagnostic_simulation_api(self):
         class FakeCsi:
             def set_node_configurations(self, *_args):
@@ -4614,6 +6983,92 @@ class ServerAndDashboardTests(unittest.TestCase):
         invalid = self._dispatch_post(
             handler_cls, "/api/sensing-mode", {"mode": "magic"})
         self.assertIn(b"400 Bad Request", invalid.splitlines()[0])
+
+    def test_receiver_measurements_api_and_global_mode_intersection(self):
+        config = load_topology_from_text(TopologyAndCsiTests.TOPOLOGY)
+        with tempfile.TemporaryDirectory() as td:
+            settings = SensingSettingsStore(
+                os.path.join(td, "sensing-settings.json"))
+            engine = SensingEngine(
+                NoRssiBackend(), topology_config=config,
+                sensing_settings_store=settings, control_enabled=True)
+            engine.set_sensing_mode("csi")
+            handler_cls = type("ReceiverMeasurementsHandler", (_Handler,), {
+                "engine": engine,
+                "store": None,
+                "control_password": None,
+            })
+            response = self._dispatch_post(
+                handler_cls, "/api/receiver-measurements", {
+                    "receiver_id": "esp-a",
+                    "rssi_enabled": True,
+                    "csi_enabled": True,
+                })
+            self.assertIn(b"200 OK", response.splitlines()[0])
+            payload = json.loads(response.split(b"\r\n\r\n", 1)[1])
+            receiver = next(
+                row for row in payload["receivers"]
+                if row["id"] == "esp-a")
+            self.assertEqual(payload["configured_sensing_mode"], "csi")
+            self.assertTrue(receiver["measurements"]["rssi"]["configured_enabled"])
+            self.assertTrue(receiver["measurements"]["csi"]["configured_enabled"])
+            self.assertFalse(
+                receiver["measurements"]["rssi"]["eligible_for_detection"])
+            self.assertTrue(
+                receiver["measurements"]["csi"]["eligible_for_detection"])
+            self.assertEqual(
+                receiver["measurements"]["rssi"]["not_contributing_reason"],
+                "global_mode_excludes_measurement")
+
+            rows = [
+                {
+                    "receiver_id": "esp-a",
+                    "signal_type": technology,
+                    "connected": True,
+                    "fresh": True,
+                    "calibrated": True,
+                    "ts": time.time(),
+                    "value": 0.5,
+                }
+                for technology in ("rssi", "csi")
+            ]
+            csi_only = engine._receiver_measurement_statuses(
+                configured_mode="csi", active_sensors={"csi"},
+                technology_ready={"rssi": True, "csi": True},
+                measurement_rows=rows)
+            receiver = next(row for row in csi_only if row["id"] == "esp-a")
+            self.assertTrue(
+                receiver["measurements"]["csi"]["contributing"])
+            self.assertFalse(
+                receiver["measurements"]["rssi"]["contributing"])
+            hybrid = engine._receiver_measurement_statuses(
+                configured_mode="hybrid", active_sensors={"rssi", "csi"},
+                technology_ready={"rssi": True, "csi": True},
+                measurement_rows=rows)
+            receiver = next(row for row in hybrid if row["id"] == "esp-a")
+            self.assertTrue(
+                receiver["measurements"]["rssi"]["contributing"])
+            self.assertTrue(
+                receiver["measurements"]["csi"]["contributing"])
+
+            engine.set_sensing_mode("rssi")
+            receiver = next(
+                row for row in engine.get_snapshot()["receivers"]
+                if row["id"] == "esp-a")
+            self.assertTrue(
+                receiver["measurements"]["rssi"]["configured_enabled"])
+            self.assertTrue(
+                receiver["measurements"]["csi"]["configured_enabled"])
+            self.assertEqual(
+                settings.load()["receiver_measurements"]["esp-a"],
+                {"rssi_enabled": True, "csi_enabled": True})
+            invalid = self._dispatch_post(
+                handler_cls, "/api/receiver-measurements", {
+                    "receiver_id": "esp-a",
+                    "rssi_enabled": 1,
+                    "csi_enabled": True,
+                })
+            self.assertIn(b"400 Bad Request", invalid.splitlines()[0])
 
     def test_receiver_api_disables_receiver_without_editing_topology(self):
         config = load_topology_from_text(TopologyAndCsiTests.TOPOLOGY)
@@ -4753,7 +7208,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                     "control_password": password,
                 })
                 payload = {
-                    "action": "start", "room_id": "Living Room",
+                    "action": "start", "room_id": "Test room B",
                     "activity": "MOTION",
                 }
                 denied = self._dispatch_post(
@@ -4766,7 +7221,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                 state = json.loads(started.split(b"\r\n\r\n", 1)[1])
                 self.assertEqual(
                     state["fingerprint"]["active_session"]["room_id"],
-                    "Living Room")
+                    "Test room B")
                 stopped = self._dispatch_post(
                     handler_cls, "/api/fingerprint/session", {"action": "stop"},
                     authorization="Bearer " + password)
@@ -4776,24 +7231,24 @@ class ServerAndDashboardTests(unittest.TestCase):
                     result["fingerprint"]["last_session"]["activity"], "MOTION")
                 self.assertEqual(
                     result["fingerprint"]["sessions"][0]["room_id"],
-                    "Living Room")
+                    "Test room B")
                 self.assertEqual(
-                    store.fingerprint_sessions()[0]["room_id"], "Living Room")
+                    store.fingerprint_sessions()[0]["room_id"], "Test room B")
                 denied_reset = self._dispatch_post(
                     handler_cls, "/api/fingerprint/reset", {
-                        "room_id": "Living Room",
+                        "room_id": "Test room B",
                     })
                 self.assertIn(
                     b"401 Unauthorized", denied_reset.splitlines()[0])
                 reset = self._dispatch_post(
                     handler_cls, "/api/fingerprint/reset", {
-                        "room_id": "Living Room",
+                        "room_id": "Test room B",
                     }, authorization="Bearer " + password)
                 self.assertIn(b"200 OK", reset.splitlines()[0])
                 reset_state = json.loads(reset.split(b"\r\n\r\n", 1)[1])
                 self.assertEqual(
                     reset_state["fingerprint"]["last_reset"]["room_id"],
-                    "Living Room")
+                    "Test room B")
                 self.assertEqual(
                     reset_state["fingerprint"]["last_reset"][
                         "sessions_removed"], 1)
