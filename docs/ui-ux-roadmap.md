@@ -28,9 +28,9 @@ requirements.
 | 2b.2a | Dynamic receiver identity and routing | Complete — incorporated into Phase 2B |
 | 2b.2b | Receiver capability and policy controls | Deferred — separate work, not required for Phase 2B completion |
 | 2b.2c | Fusion, fallback, and confirmation | Deferred — separate work, not required for Phase 2B completion |
-| 3 | Radar and independent receiver/emitter status | Phase 3.1 complete and accepted; Phase 3.2 design only; Phases 3.3–3.4 not started |
+| 3 | Radar and independent receiver/emitter status | Phase 3.1 and Phase 3.2.1 complete and accepted; Phases 3.2.2–3.4 not started |
 | 3.1 | Unified receiver, emitter and radio-link status | Complete — accepted after user manual validation and deployment evidence |
-| 3.2 | Receiver and emitter page reorganization | Roadmap only; not started |
+| 3.2 | Receiver and emitter page reorganization | Phase 3.2.1 accepted and closed; Phases 3.2.2–3.2.6 not started |
 | 3.3 | Multi-receiver radar | Roadmap only; not started |
 | 3.4 | Integrated multi-receiver validation | Roadmap only; not started |
 | 4 | Overview and motion cool-off presentation | Not started |
@@ -1681,13 +1681,33 @@ inducing device outages is outside this deployment-free check.
 
 ### Phase 3.2 — Receiver and emitter page reorganization
 
-**Status:** Roadmap only; not started.
+**Status:** Phase 3.2.1 (independent receiver and AP administration) was
+implemented, deployed, visually accepted, and closed on 2026-12-30. Phases
+3.2.2–3.2.6 remain unstarted and require separate approval. See the
+[accepted design and validation record](phase-3.2-receivers-emitters-design.md).
 
-Present all receivers consistently, including Linux receiver and ESP32 receivers,
-with complementary receiver-centric and emitter-centric views. Clearly show
-which receivers monitor which emitters and which measurement technologies are
-configured. Keep individual BSSID and radio-link technical details expandable.
-Preserve independent receiver and emitter enablement.
+#### Phase 3.2.1 — Independent receiver and AP administration
+
+**Accepted scope:** independent receiver and AP administration; persistent
+technology, sensing-link, and receiver-specific route preferences; fail-closed
+handling of an empty AP inventory; and CSI suspension/resumption that preserves
+saved preferences and compatible calibration/history. Later navigation and
+receiver/emitter page reorganization are not included.
+
+**Validation:** Python regression suite (276 tests and 52 subtests), JavaScript
+suite (74 tests), compilation, and diff checks passed. Focused regressions cover
+empty-inventory fail-closed behavior and CSI suspension/resumption without
+creating an implicit calibration reset. Controlled deployment health and the
+served application were verified; user visual acceptance and a read-only review
+were completed. No topology, user preference, or calibration/history reset was
+part of the accepted change.
+
+**Limitations and evidence boundary:** the action-based isolated-fixture matrix
+in the design document was not run as a production write exercise, and no
+physical broad radio scan was performed. CSI remains receiver-level when frames
+do not identify an emitter; route readiness is not a claim of final-score
+participation. Private screenshots, backups, exports, runtime databases, and
+raw live measurements are not included in this publication snapshot.
 
 ### Phase 3.3 — Multi-receiver radar
 

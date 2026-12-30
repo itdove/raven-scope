@@ -9,15 +9,19 @@ import json
 import math
 import os
 import sqlite3
+import socket
 import struct
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from ravenscope.cli import main as cli_main
-from ravenscope.capture import CaptureBackend, Sample, select_backend
+from ravenscope.capture import (
+    CaptureBackend, Sample, normalize_ap_allowlist, select_backend,
+)
 from ravenscope.capture.base import NoRssiBackend
 from ravenscope.capture.csi import (
     CsiIqCapture, CsiObservation, CsiUdpBackend,
@@ -43,8 +47,8 @@ from ravenscope.capture.windows import (
 )
 from ravenscope.confirmation import ConfirmationSettings
 from ravenscope.control import (
-    AlarmSettingsStore, ArmStateStore, BssidSettingsStore,
-    ReceiverSettingsStore, SensingSettingsStore,
+    AccessPointSettingsStore, AlarmSettingsStore, ArmStateStore,
+    BssidSettingsStore, ReceiverSettingsStore, SensingSettingsStore,
 )
 from ravenscope.dsp import Hampel, LinkProcessor
 from ravenscope.engine import SensingEngine
@@ -292,9 +296,64 @@ SSID 2 : Sasiad:5G
 
 
 class LinuxAndBackendSelectionTests(unittest.TestCase):
+    def test_ap_allowlist_preserves_unspecified_empty_and_invalid_states(self):
+        self.assertIsNone(normalize_ap_allowlist(None))
+        self.assertEqual(normalize_ap_allowlist({}), {})
+        self.assertEqual(normalize_ap_allowlist({
+            "Home": ["aa:bb:cc:dd:ee:01"],
+        }), {"AA:BB:CC:DD:EE:01": "Home"})
+        with self.assertRaisesRegex(ValueError, "BSSID must be"):
+            normalize_ap_allowlist({"Home": ["not-a-bssid"]})
+        with self.assertRaisesRegex(ValueError, "must be a mapping"):
+            normalize_ap_allowlist([])
+
+    def test_linux_explicit_empty_inventory_never_invokes_capture_commands(self):
+        backend = LinuxBackend(iface="wlan0", access_points={})
+        backend._mode = "nmcli"
+        self.assertTrue(backend.physical_ap_mode)
+        self.assertEqual(backend._allow_ap_by_bssid, {})
+
+        with mock.patch(
+                "ravenscope.capture.linux._run",
+                return_value="*:99:Neighbor:AA:BB:CC:DD:EE:01") as run:
+            self.assertIsNone(backend.read())
+        run.assert_not_called()
+
+    def test_empty_configured_inventory_selects_linux_deny_all_backend(self):
+        with mock.patch("ravenscope.capture.sys.platform", "linux"), \
+                mock.patch.object(LinuxBackend, "available", return_value=True):
+            backend = select_backend(kind="auto", access_points={})
+
+        self.assertTrue(backend.physical_ap_mode)
+        with mock.patch(
+                "ravenscope.capture.linux._run",
+                return_value="*:99:Neighbor:AA:BB:CC:DD:EE:01") as run:
+            self.assertIsNone(backend.read())
+        run.assert_not_called()
+
+    def test_invalid_live_inventory_fails_closed_before_capture(self):
+        backend = LinuxBackend(iface="wlan0", access_points={
+            "Home": ["AA:BB:CC:DD:EE:01"],
+        })
+        backend._mode = "nmcli"
+
+        with self.assertRaisesRegex(ValueError, "BSSID must be"):
+            backend.set_access_point_inventory({
+                "Broken": ["not-a-bssid"],
+            })
+
+        self.assertTrue(backend.physical_ap_mode)
+        self.assertEqual(backend._allow_ap_by_bssid, {})
+        self.assertEqual(backend._rssi_bssids, set())
+        with mock.patch(
+                "ravenscope.capture.linux._run",
+                return_value=" :99:Neighbor:AA:BB:CC:DD:EE:99") as run:
+            self.assertIsNone(backend.read())
+        run.assert_not_called()
+
     def test_nmcli_parses_leading_space_neighbors_and_colon_ssids(self):
         sample_nmcli = "\n".join([
-            "*:80:My:example-net:5G:00:00:5E:00:53:01",
+            "*:80:My:Example area:5G:00:00:5E:00:53:01",
             " :62:neighbour-1:00:00:5e:00:53:02",
             " :44:neighbour-2:00:00:5E:00:53:03",
         ])
@@ -307,7 +366,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
         self.assertIsNotNone(s)
         self.assertEqual(s.primary, "00:00:5E:00:53:01")
         self.assertEqual(len(s.links), 3)
-        self.assertEqual(s.ssids["00:00:5E:00:53:01"], "My:example-net:5G")
+        self.assertEqual(s.ssids["00:00:5E:00:53:01"], "My:Example area:5G")
         self.assertIn("00:00:5E:00:53:02", s.links)
         self.assertIn("00:00:5E:00:53:03", s.links)
         self.assertEqual(
@@ -384,7 +443,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
             " :72:example-net-5g:00:00:5E:00:53:02",
             " :60:Neighbor:00:00:5E:00:53:03",
             " :55:example-net:00:00:5E:00:53:04",
-            " :50:example-guest:00:00:5E:00:53:05",
+            " :50:example-net-lower:00:00:5E:00:53:05",
         ])
         b = LinuxBackend(
             allow_ssids=["example-net", "example-net-5g"],
@@ -486,38 +545,38 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
         ap_24_first = "AA:BB:CC:DD:EE:01"
         ap_24_best = "AA:BB:CC:DD:EE:02"
         ap_5 = "AA:BB:CC:DD:EE:03"
-        ap_b_24 = "AA:BB:CC:DD:EE:05"
+        office_24 = "AA:BB:CC:DD:EE:05"
         ap_6 = "AA:BB:CC:DD:EE:06"
         sample_nmcli = "\n".join([
             f"*:80:2412 MHz:{ap_24_first}",
             f" :95:2437 MHz:{ap_24_best}",
             f" :75:5180 MHz:{ap_5}",
             f" :99:2412 MHz:AA:BB:CC:DD:EE:04",  # unauthorized neighbor
-            f" :60:2462 MHz:{ap_b_24}",
+            f" :60:2462 MHz:{office_24}",
             f" :90:5975 MHz:{ap_6}",  # authorized but unsupported 6 GHz
         ])
         backend = LinuxBackend(access_points={
-            "Test room B": [ap_24_first, ap_24_best, ap_5, ap_6],
-            "AP B": [ap_b_24],
+            "Example room B": [ap_24_first, ap_24_best, ap_5, ap_6],
+            "Example area": [office_24],
         })
         backend._mode = "nmcli"
         with mock.patch("ravenscope.capture.linux._run",
                         return_value=sample_nmcli) as run:
             sample = backend.read()
 
-        self.assertEqual(set(sample.links), {ap_24_best, ap_5, ap_b_24})
+        self.assertEqual(set(sample.links), {ap_24_best, ap_5, office_24})
         self.assertEqual(sample.physical_aps, {
-            ap_24_best: "Test room B",
-            ap_5: "Test room B",
-            ap_b_24: "AP B",
+            ap_24_best: "Example room B",
+            ap_5: "Example room B",
+            office_24: "Example area",
         })
         self.assertEqual(sample.bands, {
             ap_24_best: "2.4 GHz",
             ap_5: "5 GHz",
-            ap_b_24: "2.4 GHz",
+            office_24: "2.4 GHz",
         })
         self.assertEqual(sample.ap_locations, {
-            ap_24_best: "", ap_5: "", ap_b_24: "",
+            ap_24_best: "", ap_5: "", office_24: "",
         })
         self.assertEqual(sample.ssids, {})
         self.assertEqual(
@@ -537,7 +596,7 @@ class LinuxAndBackendSelectionTests(unittest.TestCase):
                 engine._process(sample, calibrating=True)
                 self.assertEqual(
                     {link["physical_ap"] for link in engine.get_snapshot()["links"]},
-                    {"Test room B", "AP B"},
+                    {"Example room B", "Example area"},
                 )
                 with store._lock:
                     logged_links = store._conn.execute(
@@ -679,7 +738,7 @@ class TopologyAndCsiTests(unittest.TestCase):
 access_points:
   - id: ap-one
     name: AP one
-    location: Test room C
+    location: Example room C
     bssids:
       - "02:00:00:00:00:01"
       - "02:00:00:00:00:02"
@@ -687,7 +746,7 @@ receivers:
   - id: laptop
     name: Linux laptop
     type: linux_wifi
-    location: Test room C
+    location: Example room C
     interface: wlan0
   - id: esp-a
     name: ESP receiver A
@@ -768,6 +827,90 @@ sensing_links:
         with open(path, "w", encoding="utf-8") as stream:
             stream.write(self.TOPOLOGY if body is None else body)
 
+    def _isolated_udp_engine(self, td):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        topology_text = self.TOPOLOGY.replace(
+            '"192.0.2.10/32"', '"127.0.0.1/32"')
+        topology_text = topology_text.replace(
+            "    node_id: 7\n",
+            '    node_id: 7\n    management_address: "127.0.0.1"\n')
+        topology_text = topology_text.replace(
+            '    bind_address: "0.0.0.0"\n',
+            '    bind_address: "127.0.0.1"\n')
+        topology_text = topology_text.replace(
+            "    port: 5005\n", f"    port: {port}\n")
+        topology = load_topology_from_text(topology_text)
+        csi_backend = CsiUdpBackend(
+            node_configurations={7: {
+                "allowed_sources": ["127.0.0.1/32"],
+                "calibration_seconds": 0,
+                "csi_enabled": True,
+                "rssi_enabled": True,
+            }},
+            bind_address="127.0.0.1", port=port, stale_after=0.5)
+
+        class StaticRouteAdapter:
+            """Use the real UDP backend with the legacy fixed-node engine path."""
+            def __init__(self, inner):
+                self.inner = inner
+
+            def __getattr__(self, name):
+                if name in ("set_receiver_configurations",
+                            "set_identity_bindings"):
+                    raise AttributeError(name)
+                return getattr(self.inner, name)
+
+        store = Store(os.path.join(td, "history.db"))
+        calibration_store = SensingSettingsStore(
+            os.path.join(td, "sensing-settings.json"))
+        access_point_store = AccessPointSettingsStore(
+            os.path.join(td, "access-points.json"))
+        engine = SensingEngine(
+            NoRssiBackend(), topology_config=topology,
+            csi_backend=StaticRouteAdapter(csi_backend),
+            store=store, interval=0.01,
+            control_enabled=True,
+            sensing_settings_store=calibration_store,
+            access_point_settings_store=access_point_store,
+            receiver_metadata_interval=0.05)
+        return (
+            engine, csi_backend, store, calibration_store,
+            access_point_store, port)
+
+    @staticmethod
+    def _wait_until(predicate, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return bool(predicate())
+
+    @staticmethod
+    def _stored_csi_calibration(calibration_store):
+        records = calibration_store.export_calibrations()["calibrations"]
+        return next(
+            row for row in records
+            if row.get("receiver_id") == "esp-a" and
+            row.get("measurement") == "csi")
+
+    @staticmethod
+    def _csi_history_count(store):
+        with store._lock:
+            return store._conn.execute(
+                "SELECT COUNT(*) FROM signal_link_samples "
+                "WHERE receiver_id='esp-a' AND signal_type='csi'").fetchone()[0]
+
+    @staticmethod
+    def _calibration_lifecycle_events(store):
+        with store._lock:
+            return store._conn.execute(
+                "SELECT kind, detail FROM events WHERE kind IN "
+                "('calibration_started','calibration_completed',"
+                "'calibration_restore_accepted') ORDER BY id").fetchall()
+
     def test_topology_keeps_transmitters_receivers_and_policies_independent(self):
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "topology.yaml")
@@ -776,7 +919,7 @@ sensing_links:
                 "  - id: esp-b\n"
                 "    name: ESP receiver B\n"
                 "    type: esp32_csi\n"
-                "    location: Test room A\n"
+                "    location: Example room A\n"
                 "    node_id: 8\n"
                 "    allowed_sources:\n"
                 '      - "192.0.2.11/32"\n'
@@ -811,7 +954,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -820,7 +963,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -840,13 +983,13 @@ sensing_links:
             '        channel: 44\n', 1).replace(
                 '      - "02:00:00:00:00:02"\n',
                 '      - bssid: "02:00:00:00:00:02"\n'
-                '        label: "Test room C west"\n', 1)
+                '        label: "Example room C west"\n', 1)
         config = load_topology_from_text(body)
         metadata = config["access_points"][0]["bssid_metadata"]
         self.assertEqual(metadata[self.BSSID_A], {
             "band": "5 GHz", "channel": 44,
         })
-        self.assertEqual(metadata[self.BSSID_B], {"label": "Test room C west"})
+        self.assertEqual(metadata[self.BSSID_B], {"label": "Example room C west"})
         snapshot_ap = SensingEngine(
             select_backend("simulate"), topology_config=config
         ).get_snapshot()["access_points"][0]
@@ -948,10 +1091,10 @@ sensing_links:
 
         class FakeCsiBackend:
             def __init__(self):
-                self.configurations = {}
+                self.node_configurations = {}
 
             def set_node_configurations(self, configurations):
-                self.configurations = dict(configurations)
+                self.node_configurations = dict(configurations)
 
         with tempfile.TemporaryDirectory() as td:
             receiver_store = ReceiverSettingsStore(
@@ -984,7 +1127,10 @@ sensing_links:
             self.assertTrue(csi_link["configured_enabled"])
             self.assertFalse(csi_link["enabled"])
             self.assertFalse(csi_link["receiver_enabled"])
-            self.assertEqual(csi_backend.configurations, {})
+            self.assertTrue(
+                csi_backend.node_configurations[7]["processing_suspended"])
+            self.assertFalse(
+                csi_backend.node_configurations[7]["csi_enabled"])
             self.assertEqual(receiver_store.load(), {"esp-a"})
 
             enabled_receiver = engine.set_receiver_enabled("esp-a", True)
@@ -995,17 +1141,17 @@ sensing_links:
                 if link["receiver"] == "esp-a")
             self.assertTrue(csi_link["configured_enabled"])
             self.assertTrue(csi_link["enabled"])
-            self.assertIn(7, csi_backend.configurations)
+            self.assertIn(7, csi_backend.node_configurations)
 
             disabled_bssid = engine.set_bssid_enabled(
                 self.BSSID_A, False, "laptop")
             self.assertEqual(disabled_bssid["disabled_bssids"], [self.BSSID_A])
             self.assertEqual(bssid_store.load(), {self.BSSID_A})
-            self.assertIn(7, csi_backend.configurations)
+            self.assertIn(7, csi_backend.node_configurations)
             enabled_bssid = engine.set_bssid_enabled(
                 self.BSSID_A, True, "laptop")
             self.assertEqual(enabled_bssid["disabled_bssids"], [])
-            self.assertIn(7, csi_backend.configurations)
+            self.assertIn(7, csi_backend.node_configurations)
 
     def test_bssid_emitter_toggles_are_scoped_to_each_rssi_receiver(self):
         topology = self.TOPOLOGY.replace(
@@ -1013,7 +1159,7 @@ sensing_links:
             "  - id: laptop-b\n"
             "    name: Linux receiver B\n"
             "    type: linux_wifi\n"
-            "    location: Test area B\n"
+            "    location: Example area\n"
             "    interface: wlan1\n"
             "  - id: esp-a\n")
         topology = topology.replace(
@@ -1059,6 +1205,813 @@ sensing_links:
                 self.BSSID_A])
             self.assertIsNone(engine._route_rssi_sample(
                 Sample(ts=time.time(), links={self.BSSID_A: -55}), "laptop"))
+
+    def test_access_point_admin_is_persistent_and_separate_from_topology(self):
+        class FakeBackend:
+            name = "fake"
+            description = "fake RSSI"
+            quantity = "rssi"
+
+            def __init__(self):
+                self.inventories = []
+
+            def set_access_point_inventory(self, inventory):
+                self.inventories.append(inventory)
+
+            def close(self):
+                pass
+
+        class FakeCsiBackend:
+            def __init__(self):
+                self.node_configurations = {}
+
+            def set_node_configurations(self, configurations):
+                self.node_configurations = dict(configurations)
+
+        with tempfile.TemporaryDirectory() as td:
+            ap_store = AccessPointSettingsStore(
+                os.path.join(td, "access-points.json"))
+            receiver_store = ReceiverSettingsStore(
+                os.path.join(td, "receivers.json"))
+            backend = FakeBackend()
+            csi_backend = FakeCsiBackend()
+            config = load_topology_from_text(self.TOPOLOGY)
+            engine = SensingEngine(
+                backend, topology_config=config, csi_backend=csi_backend,
+                control_enabled=True, receiver_settings_store=receiver_store,
+                access_point_settings_store=ap_store)
+
+            # A fresh effective source is the only ESP32 signal context used
+            # for the AP-bound CSI gate.
+            engine._receiver_metadata_poller._states["esp-a"] = {
+                "status": "fresh",
+                "last_success_at": time.time(),
+                "last_attempt_at": time.time(),
+                "last_error": "",
+                "metadata": {"effective_filter_mac": self.BSSID_A},
+                "reported_fields": ["effective_filter_mac"],
+                "invalid_fields": [],
+            }
+            engine._sync_csi_processing_gates()
+            self.assertFalse(
+                csi_backend.node_configurations[7]["processing_suspended"])
+            topology_before = engine.topology_config
+            engine._last_csi_measurements = [{
+                "receiver_id": "esp-a",
+                "bssid": None,
+                "source_filter_mac": self.BSSID_A,
+                "signal_type": "csi",
+                "motion_score": 0.9,
+            }]
+
+            disabled = engine.set_access_point_enabled("ap-one", False)
+            self.assertFalse(disabled["access_points"][0]["administrative_enabled"])
+            self.assertEqual(ap_store.load(), {"ap-one"})
+            self.assertEqual(engine.topology_config, topology_before)
+            self.assertTrue(
+                csi_backend.node_configurations[7]["processing_suspended"])
+            self.assertEqual(engine._last_csi_measurements, [])
+            self.assertEqual(backend.inventories[-1], {})
+
+            restarted_backend = FakeBackend()
+            restarted_csi = FakeCsiBackend()
+            restarted = SensingEngine(
+                restarted_backend, topology_config=config,
+                csi_backend=restarted_csi, control_enabled=True,
+                access_point_settings_store=AccessPointSettingsStore(
+                    os.path.join(td, "access-points.json")))
+            self.assertFalse(
+                restarted.get_snapshot()["access_points"][0][
+                    "administrative_enabled"])
+            self.assertEqual(restarted_backend.inventories[-1], {})
+            enabled = restarted.set_access_point_enabled("ap-one", True)
+            self.assertTrue(enabled["access_points"][0]["administrative_enabled"])
+            self.assertEqual(ap_store.load(), set())
+            self.assertEqual(
+                set(restarted_backend.inventories[-1]["AP one"]["bssids"]),
+                {self.BSSID_A, self.BSSID_B})
+
+    def test_linux_ap_admin_empty_and_invalid_settings_never_capture_neighbors(self):
+        config = load_topology_from_text(self.TOPOLOGY)
+        authorized_output = (
+            f"*:80:2412 MHz:{self.BSSID_A}\n"
+            " :99:2437 MHz:AA:BB:CC:DD:EE:99\n")
+        with tempfile.TemporaryDirectory() as td:
+            ap_store = AccessPointSettingsStore(
+                os.path.join(td, "access-points.json"))
+            backend = LinuxBackend(
+                iface="wlan0",
+                access_points=topology_capture_allowlist(config))
+            backend._mode = "nmcli"
+            engine = SensingEngine(
+                backend, topology_config=config, control_enabled=True,
+                access_point_settings_store=ap_store)
+
+            # The non-empty inventory captures only its authorized source.
+            with mock.patch(
+                    "ravenscope.capture.linux._run",
+                    return_value=authorized_output) as run, \
+                    mock.patch(
+                        "ravenscope.capture.linux.shutil.which",
+                        return_value=None):
+                sample = engine._route_rssi_sample(
+                    backend.read(), "laptop")
+            self.assertEqual(set(sample.links), {self.BSSID_A})
+            run.assert_called_once()
+
+            # Disable every AP, re-enable it, and repeat. Empty means deny-all
+            # and must not invoke even the general nmcli list command.
+            for _cycle in range(2):
+                engine.set_access_point_enabled("ap-one", False)
+                self.assertTrue(backend.physical_ap_mode)
+                self.assertEqual(backend._allow_ap_by_bssid, {})
+                with mock.patch(
+                        "ravenscope.capture.linux._run",
+                        return_value=authorized_output) as run, \
+                        mock.patch(
+                            "ravenscope.capture.linux.shutil.which",
+                            return_value=None):
+                    self.assertIsNone(backend.read())
+                    self.assertIsNone(
+                        engine._route_rssi_sample(None, "laptop"))
+                run.assert_not_called()
+                self.assertEqual(engine.procs, {})
+
+                engine.set_access_point_enabled("ap-one", True)
+                self.assertEqual(
+                    set(backend._allow_ap_by_bssid),
+                    {self.BSSID_A, self.BSSID_B})
+                with mock.patch(
+                        "ravenscope.capture.linux._run",
+                        return_value=authorized_output) as run, \
+                        mock.patch(
+                            "ravenscope.capture.linux.shutil.which",
+                            return_value=None):
+                    resumed = engine._route_rssi_sample(
+                        backend.read(), "laptop")
+                self.assertEqual(set(resumed.links), {self.BSSID_A})
+                run.assert_called_once()
+
+            # A malformed AP sidecar with no last-known-good state yields the
+            # same explicit empty inventory instead of unrestricted capture.
+            broken_path = os.path.join(td, "broken-access-points.json")
+            with open(broken_path, "w", encoding="utf-8") as stream:
+                stream.write("{ not json")
+            broken_backend = LinuxBackend(
+                iface="wlan0",
+                access_points=topology_capture_allowlist(config))
+            broken_backend._mode = "nmcli"
+            broken_engine = SensingEngine(
+                broken_backend, topology_config=config, control_enabled=True,
+                access_point_settings_store=AccessPointSettingsStore(
+                    broken_path))
+            self.assertTrue(broken_engine._access_point_settings_error)
+            self.assertTrue(broken_backend.physical_ap_mode)
+            self.assertEqual(broken_backend._allow_ap_by_bssid, {})
+            with mock.patch(
+                    "ravenscope.capture.linux._run",
+                    return_value=authorized_output) as run, \
+                    mock.patch(
+                        "ravenscope.capture.linux.shutil.which",
+                        return_value=None):
+                self.assertIsNone(broken_backend.read())
+            run.assert_not_called()
+
+    def test_real_udp_engine_preserves_calibration_across_ap_suspension(self):
+        with tempfile.TemporaryDirectory() as td:
+            (engine, backend, store, calibration_store, _ap_store,
+             port) = self._isolated_udp_engine(td)
+            send_stop = threading.Event()
+            send_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            send_options = {
+                "value_shift": 0,
+                "phase_offset": 0.0,
+                "phase_slope": 0.0,
+                "phase_bump": 0.0,
+            }
+            sender = None
+            engine_started = False
+            fetch_calls = []
+            sequence_number = [0]
+
+            def fetch(_receiver_id, _receiver):
+                fetch_calls.append(time.monotonic())
+                return {
+                    "metadata": {
+                        "effective_filter_mac": self.BSSID_A,
+                        "channel": 6,
+                        "wifi_connected": True,
+                    },
+                    "reported_fields": [
+                        "effective_filter_mac", "channel", "wifi_connected"],
+                    "invalid_fields": [],
+                }
+
+            def send_frames():
+                while not send_stop.is_set():
+                    sequence_number[0] += 1
+                    try:
+                        send_socket.sendto(
+                            self._frame(
+                                sequence=sequence_number[0],
+                                **dict(send_options)),
+                            ("127.0.0.1", port))
+                    except OSError:
+                        return
+                    time.sleep(0.01)
+
+            try:
+                with mock.patch.object(
+                        engine._receiver_metadata_poller, "_fetch",
+                        side_effect=fetch):
+                    engine.start()
+                    engine_started = True
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            engine._receiver_metadata_view(
+                                "esp-a")["metadata_freshness"] == "fresh" and
+                            bool(engine._receiver_metadata_contexts.get("esp-a")))))
+                    sender = threading.Thread(
+                        target=send_frames, name="test-adr018-sender",
+                        daemon=True)
+                    sender.start()
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            backend._nodes.get(7) is not None and
+                            backend._nodes[7].calibrated and
+                            self._csi_history_count(store) > 0)))
+
+                    node = backend._nodes[7]
+                    initial_calibration = node.export_calibration_record()
+                    initial_noise_samples = tuple(node.noise_samples)
+                    initial_noise_floor = node.noise_floor
+                    initial_events = self._calibration_lifecycle_events(store)
+                    self.assertEqual(
+                        [kind for kind, _detail in initial_events],
+                        ["calibration_started", "calibration_completed"])
+                    persisted_before = self._stored_csi_calibration(
+                        calibration_store)
+                    persisted_identity = (
+                        persisted_before["receiver_id"],
+                        persisted_before["bssid"],
+                        persisted_before["measurement"],
+                        persisted_before["context_id"],
+                        persisted_before["algorithm"],
+                        persisted_before["algorithm_version"],
+                        persisted_before["calibration_context"]["frame_layout"],
+                    )
+                    initial_row = next(
+                        row for row in engine._last_csi_measurements
+                        if row.get("receiver_id") == "esp-a")
+                    self.assertTrue(initial_row["transport_connected"])
+                    self.assertTrue(initial_row["measurement_fresh"])
+                    self.assertTrue(initial_row["detection_eligible"])
+                    self.assertTrue(initial_row["calibration_ready"])
+                    self.assertEqual(
+                        initial_row["source_context_id"],
+                        persisted_before["context_id"])
+                    self.assertEqual(
+                        engine._receiver_metadata_view(
+                            "esp-a")["metadata_freshness"],
+                        "fresh")
+                    initial_receiver_status = next(
+                        row for row in engine.get_snapshot()["receivers"]
+                        if row["id"] == "esp-a")["measurements"]["csi"]
+                    self.assertEqual(
+                        initial_receiver_status["communication_status"],
+                        "communicating")
+                    history_before_suspend = self._csi_history_count(store)
+                    self.assertGreater(history_before_suspend, 0)
+                    fetches_before_suspend = len(fetch_calls)
+
+                    with mock.patch.object(
+                            engine, "_reset_receiver_radio_context",
+                            wraps=engine._reset_receiver_radio_context) as reset:
+                        engine.set_access_point_enabled("ap-one", False)
+                        self.assertTrue(self._wait_until(
+                            lambda: (
+                                backend.node_configurations[7][
+                                    "processing_suspended"] is True and
+                                bool(engine._last_csi_measurements))))
+                        suspended_node = backend._nodes[7]
+                        suspended_last_seen = suspended_node.last_seen
+                        suspended_frames = suspended_node.frames
+                        send_stop.set()
+                        sender.join(timeout=1.0)
+                        time.sleep(0.7)  # > CSI measurement/disconnect timeout
+
+                        self.assertIs(backend._nodes[7], node)
+                        self.assertEqual(suspended_node.last_seen,
+                                         suspended_last_seen)
+                        self.assertEqual(suspended_node.frames, suspended_frames)
+                        self.assertTrue(suspended_node.calibrated)
+                        self.assertEqual(suspended_node.frame_layout(),
+                                         initial_calibration[
+                                             "calibration_context"][
+                                                 "frame_layout"])
+                        self.assertEqual(
+                            suspended_node.noise_floor, initial_noise_floor)
+                        self.assertTrue(
+                            backend._protocol_frames[7]["last_seen"] >
+                            suspended_last_seen)
+                        self.assertTrue(self._wait_until(
+                            lambda: any(
+                                row.get("receiver_id") == "esp-a" and
+                                not row.get("transport_connected")
+                                for row in engine._last_csi_measurements)))
+                        status_row = next(
+                            row for row in engine._last_csi_measurements
+                            if row["receiver_id"] == "esp-a")
+                        self.assertFalse(status_row["connected"])
+                        self.assertFalse(status_row["transport_connected"])
+                        self.assertTrue(status_row["metadata_connected"])
+                        self.assertTrue(
+                            status_row["administratively_suspended"])
+                        self.assertFalse(status_row["measurement_fresh"])
+                        self.assertFalse(status_row["detection_eligible"])
+                        self.assertTrue(status_row["calibration_ready"])
+                        self.assertEqual(
+                            status_row["source_context_id"],
+                            persisted_identity[3])
+                        self.assertIsNone(status_row["value"])
+                        self.assertEqual(
+                            self._csi_history_count(store),
+                            history_before_suspend)
+                        self.assertEqual(
+                            self._calibration_lifecycle_events(store),
+                            initial_events)
+                        self.assertEqual(
+                            self._stored_csi_calibration(calibration_store),
+                            persisted_before)
+                        self.assertGreater(len(fetch_calls), fetches_before_suspend)
+                        self.assertEqual(reset.call_count, 0)
+
+                        receiver_status = next(
+                            row for row in engine.get_snapshot()["receivers"]
+                            if row["id"] == "esp-a")["measurements"]["csi"]
+                        self.assertTrue(
+                            receiver_status["administratively_suspended"])
+                        self.assertEqual(
+                            receiver_status["communication_status"],
+                            "no_recent_communication")
+                        self.assertEqual(
+                            receiver_status["freshness"], "suspended")
+                        self.assertFalse(receiver_status["fresh"])
+                        self.assertTrue(receiver_status["calibration_ready"])
+                        self.assertEqual(
+                            engine._receiver_metadata_view(
+                                "esp-a")["metadata_freshness"], "fresh")
+
+                        # A changed signal level during suspension must not be
+                        # compared against pre-suspension transient motion.
+                        send_options["value_shift"] = 20
+                        send_options["phase_offset"] = 1.0
+                        send_stop.clear()
+                        sender = threading.Thread(
+                            target=send_frames, name="test-adr018-resume",
+                            daemon=True)
+                        sender.start()
+                        self.assertTrue(self._wait_until(
+                            lambda: any(
+                                row.get("transport_connected")
+                                for row in engine._last_csi_measurements)))
+                        engine.set_access_point_enabled("ap-one", True)
+                        self.assertTrue(self._wait_until(
+                            lambda: any(
+                                row.get("measurement_fresh") and
+                                row.get("detection_eligible")
+                                for row in engine._last_csi_measurements)))
+                        resumed_node = backend._nodes[7]
+                        self.assertIs(resumed_node, node)
+                        self.assertTrue(resumed_node.calibrated)
+                        self.assertEqual(tuple(resumed_node.noise_samples),
+                                         initial_noise_samples)
+                        self.assertTrue(math.isclose(
+                            resumed_node.noise_floor, initial_noise_floor,
+                            rel_tol=0.05, abs_tol=1e-6))
+                        resumed_row = next(
+                            row for row in engine._last_csi_measurements
+                            if row.get("measurement_fresh"))
+                        self.assertTrue(resumed_row["transport_connected"])
+                        self.assertTrue(resumed_row["detection_eligible"])
+                        self.assertEqual(
+                            resumed_row["source_context_id"],
+                            persisted_identity[3])
+                        self.assertEqual(
+                            engine._receiver_metadata_view(
+                                "esp-a")["metadata_freshness"],
+                            "fresh")
+                        resumed_receiver_status = next(
+                            row for row in engine.get_snapshot()["receivers"]
+                            if row["id"] == "esp-a")["measurements"]["csi"]
+                        self.assertEqual(
+                            resumed_receiver_status["communication_status"],
+                            "communicating")
+                        resumed_events = self._calibration_lifecycle_events(
+                            store)
+                        self.assertEqual(
+                            [kind for kind, _detail in resumed_events
+                             if kind in (
+                                 "calibration_started",
+                                 "calibration_completed")],
+                            ["calibration_started", "calibration_completed"])
+                        resumed_row = next(
+                            row for row in engine._last_csi_measurements
+                            if row.get("measurement_fresh"))
+                        self.assertLessEqual(
+                            resumed_row["value"] or 0.0, 0.01)
+                        self.assertGreater(
+                            self._csi_history_count(store),
+                            history_before_suspend)
+                        persisted_after = self._stored_csi_calibration(
+                            calibration_store)
+                        self.assertEqual(
+                            (
+                                persisted_after["receiver_id"],
+                                persisted_after["bssid"],
+                                persisted_after["measurement"],
+                                persisted_after["context_id"],
+                                persisted_after["algorithm"],
+                                persisted_after["algorithm_version"],
+                                persisted_after["calibration_context"][
+                                    "frame_layout"],
+                            ),
+                            persisted_identity)
+                        self.assertEqual(reset.call_count, 0)
+
+                        history_before_second_suspend = (
+                            self._csi_history_count(store))
+                        engine.set_access_point_enabled("ap-one", False)
+                        self.assertTrue(self._wait_until(
+                            lambda: backend.node_configurations[7][
+                                "processing_suspended"] is True))
+                        time.sleep(0.65)
+                        self.assertIs(backend._nodes[7], node)
+                        self.assertTrue(backend._nodes[7].calibrated)
+                        self.assertEqual(
+                            self._csi_history_count(store),
+                            history_before_second_suspend)
+                        self.assertEqual(reset.call_count, 0)
+                        engine.set_access_point_enabled("ap-one", True)
+                        self.assertTrue(self._wait_until(
+                            lambda: any(
+                                row.get("measurement_fresh") and
+                                row.get("detection_eligible")
+                                for row in engine._last_csi_measurements)))
+                        self.assertIs(backend._nodes[7], node)
+                        self.assertEqual(
+                            self._calibration_lifecycle_events(store),
+                            resumed_events)
+
+                        # With the gate open, a real UDP timeout is still a
+                        # genuine disconnect and still invalidates the context.
+                        send_stop.set()
+                        sender.join(timeout=1.0)
+                        self.assertTrue(self._wait_until(
+                            lambda: engine._receiver_csi_reachable.get(
+                                "esp-a") is False, timeout=1.5))
+                        self.assertGreater(reset.call_count, 0)
+            finally:
+                send_stop.set()
+                if sender is not None:
+                    sender.join(timeout=1.0)
+                if engine_started:
+                    engine.stop()
+                send_socket.close()
+                store.close()
+
+    def test_real_udp_engine_disabled_ap_survives_restart_and_resumes_calibration(self):
+        with tempfile.TemporaryDirectory() as td:
+            (engine, backend, store, calibration_store, ap_store,
+             port) = self._isolated_udp_engine(td)
+            sender_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sender_stop = threading.Event()
+            sender = None
+            started = False
+
+            def fetch(_receiver_id, _receiver):
+                return {
+                    "metadata": {
+                        "effective_filter_mac": self.BSSID_A,
+                        "channel": 6,
+                        "wifi_connected": True,
+                    },
+                    "reported_fields": [
+                        "effective_filter_mac", "channel", "wifi_connected"],
+                    "invalid_fields": [],
+                }
+
+            def send_frames():
+                sequence = 0
+                while not sender_stop.is_set():
+                    sequence += 1
+                    try:
+                        sender_socket.sendto(
+                            self._frame(sequence=sequence),
+                            ("127.0.0.1", port))
+                    except OSError:
+                        return
+                    time.sleep(0.01)
+
+            def stop_first_engine():
+                nonlocal started
+                sender_stop.set()
+                if sender is not None:
+                    sender.join(timeout=1.0)
+                if started:
+                    engine.stop()
+                    started = False
+                sender_socket.close()
+                store.close()
+
+            try:
+                with mock.patch.object(
+                        engine._receiver_metadata_poller, "_fetch",
+                        side_effect=fetch):
+                    engine.start()
+                    started = True
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            engine._receiver_metadata_view(
+                                "esp-a")["metadata_freshness"] == "fresh" and
+                            bool(engine._receiver_metadata_contexts.get("esp-a")))))
+                    sender = threading.Thread(
+                        target=send_frames, name="test-adr018-first-run",
+                        daemon=True)
+                    sender.start()
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            backend._nodes.get(7) is not None and
+                            backend._nodes[7].calibrated and
+                            self._csi_history_count(store) > 0)))
+                    first_record = self._stored_csi_calibration(
+                        calibration_store)
+                    first_events = self._calibration_lifecycle_events(store)
+                    first_noise_floor = backend._nodes[7].noise_floor
+                    self.assertEqual(
+                        [kind for kind, _detail in first_events],
+                        ["calibration_started", "calibration_completed"])
+
+                    engine.set_access_point_enabled("ap-one", False)
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            backend.node_configurations[7][
+                                "processing_suspended"] is True and
+                            any(
+                                row.get("administratively_suspended")
+                                for row in engine._last_csi_measurements))))
+                    self.assertTrue(backend._nodes[7].calibrated)
+                    self.assertEqual(ap_store.load(), {"ap-one"})
+                    history_before_stop = self._csi_history_count(store)
+            finally:
+                stop_first_engine()
+
+            # A fresh engine/backend reads the persisted AP gate and saved CSI
+            # calibration. UDP remains live while administrative processing is
+            # suspended; reopening the gate reuses compatible calibration.
+            (restarted, restarted_backend, restarted_store,
+             restarted_calibration_store, restarted_ap_store,
+             restarted_port) = self._isolated_udp_engine(td)
+            restarted_sender_socket = socket.socket(
+                socket.AF_INET, socket.SOCK_DGRAM)
+            restarted_sender_stop = threading.Event()
+            restarted_sender = None
+            restarted_started = False
+
+            def send_restarted_frames():
+                sequence = 1000
+                while not restarted_sender_stop.is_set():
+                    sequence += 1
+                    try:
+                        restarted_sender_socket.sendto(
+                            self._frame(sequence=sequence),
+                            ("127.0.0.1", restarted_port))
+                    except OSError:
+                        return
+                    time.sleep(0.01)
+
+            try:
+                self.assertEqual(restarted_ap_store.load(), {"ap-one"})
+                self.assertEqual(
+                    self._stored_csi_calibration(
+                        restarted_calibration_store),
+                    first_record)
+
+                with mock.patch.object(
+                        restarted._receiver_metadata_poller, "_fetch",
+                        side_effect=fetch):
+                    restarted.start()
+                    restarted_started = True
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            restarted._receiver_metadata_view(
+                                "esp-a")["metadata_freshness"] == "fresh" and
+                            bool(restarted._receiver_metadata_contexts.get(
+                                "esp-a")))))
+                    self.assertTrue(
+                        restarted_backend.node_configurations[7][
+                            "processing_suspended"])
+                    restarted_sender = threading.Thread(
+                        target=send_restarted_frames,
+                        name="test-adr018-second-run", daemon=True)
+                    restarted_sender.start()
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            restarted_backend._protocol_frames.get(7) is not None and
+                            any(
+                                row.get("administratively_suspended")
+                                for row in restarted._last_csi_measurements))))
+                    time.sleep(0.15)
+                    self.assertEqual(
+                        self._csi_history_count(restarted_store),
+                        history_before_stop)
+                    self.assertEqual(restarted_backend._nodes, {})
+
+                    restarted.set_access_point_enabled("ap-one", True)
+                    self.assertTrue(self._wait_until(
+                        lambda: (
+                            restarted_backend._nodes.get(7) is not None and
+                            restarted_backend._nodes[7].calibrated and
+                            any(
+                                row.get("detection_eligible")
+                                for row in restarted._last_csi_measurements))))
+                    resumed_record = self._stored_csi_calibration(
+                        restarted_calibration_store)
+                    self.assertEqual(
+                        restarted._receiver_metadata_view(
+                            "esp-a")["metadata_freshness"],
+                        "fresh")
+                    self.assertEqual(
+                        resumed_record["context_id"],
+                        first_record["context_id"])
+                    self.assertEqual(
+                        resumed_record["algorithm"],
+                        first_record["algorithm"])
+                    self.assertTrue(math.isclose(
+                        restarted_backend._nodes[7].noise_floor,
+                        first_noise_floor,
+                        rel_tol=0.05, abs_tol=1e-6))
+                    restarted_events = self._calibration_lifecycle_events(
+                        restarted_store)
+                    self.assertEqual(
+                        [kind for kind, _detail in restarted_events],
+                        [
+                            "calibration_started",
+                            "calibration_completed",
+                            "calibration_restore_accepted",
+                        ])
+                    self.assertEqual(
+                        [kind for kind, _detail in restarted_events
+                         if kind in (
+                             "calibration_started", "calibration_completed")],
+                        ["calibration_started", "calibration_completed"])
+                    self.assertGreater(
+                        self._csi_history_count(restarted_store),
+                        history_before_stop)
+            finally:
+                restarted_sender_stop.set()
+                if restarted_sender is not None:
+                    restarted_sender.join(timeout=1.0)
+                if restarted_started:
+                    restarted.stop()
+                restarted_sender_socket.close()
+                restarted_store.close()
+
+    def test_admin_settings_distinguish_missing_valid_and_invalid_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "access-points.json")
+            store = AccessPointSettingsStore(path)
+            self.assertEqual(store.load(), set())
+            self.assertEqual(store.load_status, "missing")
+            store.save(set())
+            self.assertEqual(store.load_status, "valid")
+            self.assertEqual(store.load(), set())
+
+            with open(path, "w", encoding="utf-8") as stream:
+                stream.write("{ not json")
+            self.assertEqual(store.load(), set())
+            self.assertEqual(store.load_status, "malformed")
+            self.assertTrue(store.has_validated_configuration)
+            self.assertIsNotNone(store.load_error)
+
+            invalid_path = os.path.join(td, "invalid-access-points.json")
+            with open(invalid_path, "w", encoding="utf-8") as stream:
+                stream.write('{"version":7,"disabled_access_points":[]}')
+            invalid = AccessPointSettingsStore(invalid_path)
+            self.assertEqual(invalid.load(), set())
+            self.assertEqual(invalid.load_status, "malformed")
+            self.assertFalse(invalid.has_validated_configuration)
+            with self.assertRaises(OSError):
+                invalid.save({"ap-one"})
+            with open(invalid_path, "r", encoding="utf-8") as stream:
+                self.assertEqual(
+                    stream.read(),
+                    '{"version":7,"disabled_access_points":[]}')
+
+            unreadable = AccessPointSettingsStore(
+                os.path.join(td, "unreadable.json"))
+            original_open = open
+
+            def fail_target(path_arg, *args, **kwargs):
+                if path_arg == unreadable.path:
+                    raise PermissionError("permission denied")
+                return original_open(path_arg, *args, **kwargs)
+
+            with mock.patch("builtins.open", side_effect=fail_target):
+                self.assertEqual(unreadable.load(), set())
+            self.assertEqual(unreadable.load_status, "unreadable")
+            self.assertFalse(unreadable.has_validated_configuration)
+            self.assertIsNotNone(unreadable.load_error)
+
+            receiver_path = os.path.join(td, "invalid-receivers.json")
+            with open(receiver_path, "w", encoding="utf-8") as stream:
+                stream.write('{"disabled_receivers":[null]}')
+            receiver_store = ReceiverSettingsStore(receiver_path)
+            self.assertEqual(receiver_store.load(), set())
+            self.assertEqual(receiver_store.load_status, "malformed")
+            self.assertFalse(receiver_store.has_validated_configuration)
+
+            bssid_path = os.path.join(td, "invalid-bssids.json")
+            with open(bssid_path, "w", encoding="utf-8") as stream:
+                stream.write(
+                    '{"disabled_bssids_by_receiver":{"laptop":["bad"]}}')
+            bssid_store = BssidSettingsStore(bssid_path)
+            self.assertEqual(bssid_store.load_by_receiver(), {})
+            self.assertEqual(bssid_store.load_status, "malformed")
+            self.assertFalse(bssid_store.has_validated_configuration)
+
+    def test_csi_ap_gate_uses_only_fresh_effective_filter_and_holds_verified_disable(self):
+        with tempfile.TemporaryDirectory() as td:
+            ap_store = AccessPointSettingsStore(
+                os.path.join(td, "access-points.json"))
+            ap_store.save({"ap-one"})
+            engine = SensingEngine(
+                NoRssiBackend(), topology_config=load_topology_from_text(
+                    self.TOPOLOGY),
+                access_point_settings_store=ap_store)
+            state = {
+                "status": "fresh",
+                "last_success_at": time.time(),
+                "last_attempt_at": time.time(),
+                "last_error": "",
+                "metadata": {"effective_filter_mac": self.BSSID_A},
+                "reported_fields": ["effective_filter_mac"],
+                "invalid_fields": [],
+            }
+            engine._receiver_metadata_poller._states["esp-a"] = state
+            gate = engine._receiver_effective_source_gate("esp-a")
+            self.assertTrue(gate["suspended"])
+            self.assertEqual(gate["effective_filter_mac"], self.BSSID_A)
+
+            state.update(status="stale")
+            gate = engine._receiver_effective_source_gate("esp-a")
+            self.assertTrue(gate["suspended"])
+            self.assertEqual(gate["status"], "stale")
+
+            state.update(status="fresh")
+            engine._receiver_metadata_transition_pending.add("esp-a")
+            gate = engine._receiver_effective_source_gate("esp-a")
+            self.assertTrue(gate["suspended"])
+            self.assertEqual(gate["status"], "transition_pending")
+
+            engine._receiver_metadata_transition_pending.clear()
+            state.update(
+                status="fresh",
+                metadata={
+                    "filter_mac": self.BSSID_A,
+                    "effective_filter_mac": "02:00:00:00:00:FF",
+                },
+                reported_fields=["filter_mac", "effective_filter_mac"],
+                invalid_fields=[])
+            gate = engine._receiver_effective_source_gate("esp-a")
+            self.assertFalse(gate["suspended"])
+            self.assertEqual(gate["status"], "unknown")
+            self.assertIsNone(gate["access_point_id"])
+
+            state.update(
+                metadata={
+                    "filter_mac": self.BSSID_A,
+                    "effective_filter_mac": None,
+                },
+                reported_fields=["filter_mac", "effective_filter_mac"])
+            gate = engine._receiver_effective_source_gate("esp-a")
+            self.assertFalse(gate["suspended"])
+            self.assertEqual(gate["status"], "unfiltered")
+
+            state.update(
+                metadata={"effective_filter_mac": self.BSSID_A},
+                reported_fields=["effective_filter_mac"],
+                invalid_fields=[])
+            self.assertTrue(
+                engine._receiver_effective_source_gate(
+                    "esp-a")["suspended"])
+            state.update(
+                metadata={"effective_filter_mac": self.BSSID_A},
+                reported_fields=["effective_filter_mac"],
+                invalid_fields=["effective_filter_mac"])
+            gate = engine._receiver_effective_source_gate("esp-a")
+            self.assertTrue(gate["suspended"])
+            self.assertEqual(gate["status"], "invalid")
 
     def test_sensor_toggles_preserve_receiver_path_calibrations(self):
         class FakeBackend:
@@ -1355,6 +2308,8 @@ sensing_links:
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "topology.yaml")
             self._write(path)
+            bssid_store = BssidSettingsStore(
+                os.path.join(td, "bssids.json"))
             original = ReadBackend()
             created = []
 
@@ -1366,10 +2321,15 @@ sensing_links:
             engine = SensingEngine(
                 original, topology_config_path=path,
                 rssi_backend_factory=factory, csi_backend=FakeCsiBackend(),
-                control_enabled=True, calibrate_seconds=0)
+                control_enabled=True, calibrate_seconds=0,
+                bssid_settings_store=bssid_store)
+            engine.set_bssid_enabled(
+                TopologyAndCsiTests.BSSID_A, False, "laptop")
             disabled = engine.set_sensing_link_enabled("laptop-rssi", False)
             self.assertEqual(disabled["sensing_mode"], "csi")
             self.assertTrue(original.closed)
+            self.assertEqual(engine._receiver_disabled_bssids("laptop"), {
+                TopologyAndCsiTests.BSSID_A})
 
             enabled = engine.set_sensing_link_enabled("laptop-rssi", True)
             self.assertEqual(enabled["sensing_mode"], "hybrid")
@@ -1381,6 +2341,12 @@ sensing_links:
             self.assertTrue(link["enabled"])
             self.assertEqual(len(created), 1)
             self.assertIs(engine.backend, created[0])
+            self.assertEqual(engine._receiver_disabled_bssids("laptop"), {
+                TopologyAndCsiTests.BSSID_A})
+            sample = engine._route_rssi_sample(created[0].read(), "laptop")
+            self.assertIsNone(sample)
+            engine.set_bssid_enabled(
+                TopologyAndCsiTests.BSSID_A, True, "laptop")
             sample = engine._route_rssi_sample(created[0].read(), "laptop")
             engine._process(sample, calibrating=True)
             self.assertEqual(engine.get_snapshot()["n_links"], 1)
@@ -1491,7 +2457,7 @@ sensing_links:
                     "ts": now + 2, "link_id": f"laptop|{self.BSSID_A}|rssi",
                     "access_point_id": "ap-one", "bssid": self.BSSID_A,
                     "receiver_id": "laptop", "receiver_name": "Linux laptop",
-                    "receiver_location": "Test room C", "signal_type": "rssi",
+                    "receiver_location": "Example room C", "signal_type": "rssi",
                     "value": -53.0, "motion_score": 1.01, "metric": "rssi",
                     "unit": "dBm",
                 }
@@ -1658,7 +2624,7 @@ sensing_links:
             "id": "esp-b",
             "name": "ESP receiver B",
             "type": "esp32_csi",
-            "location": "Test room A",
+            "location": "Example room A",
             "node_id": 8,
             "allowed_sources": ["192.0.2.11/32"],
             "bind_address": "0.0.0.0",
@@ -2006,15 +2972,15 @@ sensing_links:
                 engine._process(Sample(
                     ts=time.time(), links={self.BSSID_A: -55.0},
                     physical_aps={self.BSSID_A: "AP one"},
-                    ap_locations={self.BSSID_A: "Test room C"},
+                    ap_locations={self.BSSID_A: "Example room C"},
                     bands={self.BSSID_A: "5 GHz"}), calibrating=True)
                 processor = engine.procs[self.BSSID_A]
                 processor.noise_floor = 1.75
                 count_before = store.signal_bounds()
-                self._write(path, self.TOPOLOGY.replace("location: Test room C", "location: Test area B"))
+                self._write(path, self.TOPOLOGY.replace("location: Example room C", "location: Example area"))
                 self.assertTrue(engine.reload_topology_config())
                 self.assertIs(engine.procs[self.BSSID_A], processor)
-                self.assertEqual(processor.stats.location, "Test area B")
+                self.assertEqual(processor.stats.location, "Example area")
                 self.assertEqual(processor.noise_floor, 1.75)
                 self._write(path, "access_points:\n")
                 self.assertFalse(engine.reload_topology_config())
@@ -2054,7 +3020,7 @@ sensing_links:
                     self.assertEqual(cli_main(["--config", path]), 2)
             self.assertEqual(select.call_args.kwargs["access_points"], {
                 "AP one": {
-                    "id": "ap-one", "location": "Test room C",
+                    "id": "ap-one", "location": "Example room C",
                     "bssids": (self.BSSID_A, self.BSSID_B),
                 },
             })
@@ -2404,7 +3370,7 @@ sensing_links:
                 "  - id: esp-b\n"
                 "    name: ESP receiver B\n"
                 "    type: esp32_csi\n"
-                "    location: Test room A\n"
+                "    location: Example room A\n"
                 "    node_id: 8\n"
                 "    allowed_sources:\n"
                 '      - "192.0.2.11/32"\n'
@@ -2598,7 +3564,10 @@ sensing_links:
         backend.reset_calibration()
         self.assertEqual(backend._nodes, {})
         self.assertEqual(backend._last_sequences, last_sequences)
-        self.assertFalse(backend.read().connected)
+        reset = backend.read()
+        self.assertTrue(reset.connected)
+        self.assertFalse(reset.measurement_fresh)
+        self.assertEqual(reset.node_count, 0)
         backend.close()
 
     def test_rssi_only_receiver_keeps_validated_adr018_without_csi_processor(self):
@@ -2979,7 +3948,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         csi_topology = csi_topology.replace(
             "  - id: laptop-rssi\n"
@@ -3083,7 +4052,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -3092,7 +4061,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -3150,7 +4119,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -3159,7 +4128,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -3206,7 +4175,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -3215,7 +4184,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -3224,7 +4193,7 @@ sensing_links:
             "    enabled: true\n", "")
         config = load_topology_from_text(receiver_only)
         esp_b = dict(config["receivers"][0], id="esp-b",
-                     name="ESP receiver B", location="Test area B", node_id=8)
+                     name="ESP receiver B", location="Example area", node_id=8)
         config["receivers"].append(esp_b)
         config["sensing_links"].append({
             "id": "esp-b-csi", "receiver": "esp-b",
@@ -3307,7 +4276,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -3316,7 +4285,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -3454,7 +4423,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -3463,7 +4432,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -3473,7 +4442,7 @@ sensing_links:
         config = load_topology_from_text(receiver_only)
         esp_a = config["receivers"][0]
         esp_b = dict(esp_a, id="esp-b", name="ESP receiver B",
-                     location="Test area B", node_id=8)
+                     location="Example area", node_id=8)
         config["receivers"].append(esp_b)
         config["sensing_links"].append({
             "id": "esp-b-csi", "receiver": "esp-b",
@@ -3554,7 +4523,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -3563,7 +4532,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -3617,7 +4586,7 @@ sensing_links:
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -3626,7 +4595,7 @@ sensing_links:
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -3791,7 +4760,7 @@ sensing_links:
             "  - id: esp-b\n"
             "    name: ESP receiver B\n"
             "    type: esp32_csi\n"
-            "    location: Test area B\n"
+            "    location: Example area\n"
             "    node_id: 8\n"
             "    allowed_sources:\n"
             '      - "192.0.2.11/32"\n'
@@ -4291,7 +5260,7 @@ class SensingModeTests(unittest.TestCase):
             'access_points:\n'
             '  - id: ap-one\n'
             '    name: AP one\n'
-            '    location: Test room C\n'
+            '    location: Example room C\n'
             '    bssids:\n'
             '      - "02:00:00:00:00:01"\n'
             '      - "02:00:00:00:00:02"\n',
@@ -4300,7 +5269,7 @@ class SensingModeTests(unittest.TestCase):
             "  - id: laptop\n"
             "    name: Linux laptop\n"
             "    type: linux_wifi\n"
-            "    location: Test room C\n"
+            "    location: Example room C\n"
             "    interface: wlan0\n", "")
         receiver_only = receiver_only.replace(
             "  - id: laptop-rssi\n"
@@ -4980,19 +5949,19 @@ class DspEngineAndStoreTests(unittest.TestCase):
         eng._process(Sample(
             ts=now,
             links={bssid: -55.0},
-            physical_aps={bssid: "Test room B"},
+            physical_aps={bssid: "Example room B"},
             bands={bssid: "5 GHz"},
             frequencies_mhz={bssid: 5180},
             primary=bssid,
         ), calibrating=True)
         link = eng.get_snapshot()["links"][0]
-        self.assertEqual(link["physical_ap"], "Test room B")
+        self.assertEqual(link["physical_ap"], "Example room B")
         self.assertEqual(link["band"], "5 GHz")
         replacement = "AA:BB:CC:00:00:02"
         eng._process(Sample(
             ts=now + 0.01,
             links={replacement: -56.0},
-            physical_aps={replacement: "Test room B"},
+            physical_aps={replacement: "Example room B"},
             bands={replacement: "5 GHz"},
             frequencies_mhz={replacement: 5200},
             primary=replacement,
@@ -5396,7 +6365,7 @@ class DspEngineAndStoreTests(unittest.TestCase):
                     )
                 );
                 INSERT INTO fingerprint_sessions VALUES
-                    ('legacy', 'Test room C', 'MOTION', 1000, 1100, 'complete');
+                    ('legacy', 'Example room C', 'MOTION', 1000, 1100, 'complete');
                 INSERT INTO fingerprint_features VALUES
                     ('legacy', 1050, 'esp-a', '02:00:00:00:00:01',
                      'csi', 'motion_score', 0.4, 'legacy-signature');
@@ -5781,14 +6750,14 @@ class ServerAndDashboardTests(unittest.TestCase):
         with engine._lock:
             engine.snapshot.armed = True
             engine.snapshot.fingerprint = {
-                "decision": "localized", "room_id": "Test room A",
+                "decision": "localized", "room_id": "Example room A",
             }
         armed = json.loads(self._dispatch_get(
             handler_cls, "/api/monitoring").split(b"\r\n\r\n", 1)[1])
         self.assertEqual(armed, {
             "armed": True,
             "monitor_state": MOTION,
-            "motion_estimated_location": "Test room A",
+            "motion_estimated_location": "Example room A",
         })
 
         with engine._lock:
@@ -5804,11 +6773,11 @@ class ServerAndDashboardTests(unittest.TestCase):
             store.log_event(
                 time.time(), "activity_transition",
                 "EMPTY->MOTION", armed=True,
-                motion_estimated_location="Test room A")
+                motion_estimated_location="Example room A")
             store.log_event(
                 time.time() + 1, "location_transition",
-                "UNKNOWN->Test room A", armed=True,
-                motion_estimated_location="Test room A")
+                "UNKNOWN->Example room A", armed=True,
+                motion_estimated_location="Example room A")
             store.log_event(
                 time.time() + 2, "transition", "ACTIVE->STILL",
                 armed=False)
@@ -5823,12 +6792,12 @@ class ServerAndDashboardTests(unittest.TestCase):
             room_state = by_kind["transition"]
             self.assertEqual(row["detail"], "EMPTY->MOTION")
             self.assertIs(row["armed"], True)
-            self.assertEqual(row["motion_estimated_location"], "Test room A")
+            self.assertEqual(row["motion_estimated_location"], "Example room A")
             self.assertEqual(room_state["detail"], "ACTIVE->STILL")
             self.assertIs(room_state["armed"], False)
             self.assertEqual(
-                location["motion_estimated_location"], "Test room A")
-            self.assertEqual(location["detail"], "UNKNOWN->Test room A")
+                location["motion_estimated_location"], "Example room A")
+            self.assertEqual(location["detail"], "UNKNOWN->Example room A")
             self.assertNotIn("sent", row)
             self.assertNotIn("delivery_reason", row)
             self.assertIn("T", row["timestamp"])
@@ -5864,8 +6833,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                         sensing_mode="rssi", active_technology="rssi",
                         configured_mode="rssi")
 
-            process("Test room A", now)
-            process("Test room A", now + 0.4)
+            process("Example room A", now)
+            process("Example room A", now + 0.4)
             process("Example room B", now + 0.8)
 
             location_events = [
@@ -5874,10 +6843,10 @@ class ServerAndDashboardTests(unittest.TestCase):
             ]
             self.assertEqual(
                 [row["detail"] for row in location_events],
-                ["UNKNOWN->Test room A", "Test room A->Example room B"])
+                ["UNKNOWN->Example room A", "Example room A->Example room B"])
             self.assertEqual(
                 [row["motion_estimated_location"] for row in location_events],
-                ["Test room A", "Example room B"])
+                ["Example room A", "Example room B"])
             self.assertEqual(
                 engine.get_monitoring()["motion_estimated_location"],
                 "Example room B")
@@ -6171,8 +7140,9 @@ class ServerAndDashboardTests(unittest.TestCase):
                     'data-settings-tab="receivers">Receivers &amp; Emitters</button>',
                     html)
                 self.assertIn("saveSensorAvailability", html)
-                self.assertIn("receiverLinkCount>1", html)
-                self.assertIn("links.length===1", html)
+                self.assertIn("saveAccessPointEnabled", html)
+                self.assertIn("access_point_id:accessPointId", html)
+                self.assertIn("sensingLinkPending.has(link.id)", html)
                 self.assertIn("configured_transmitter_count", html)
                 self.assertIn("sensor-calibration-paths", html)
                 self.assertIn(
@@ -7234,6 +8204,29 @@ class ServerAndDashboardTests(unittest.TestCase):
         })
         self.assertIn(b"400 Bad Request", invalid.splitlines()[0])
 
+    def test_access_point_api_accepts_only_stable_id_and_boolean(self):
+        config = load_topology_from_text(TopologyAndCsiTests.TOPOLOGY)
+        engine = SensingEngine(
+            NoRssiBackend(), topology_config=config, control_enabled=True)
+        handler_cls = type("AccessPointHandler", (_Handler,), {
+            "engine": engine, "store": None, "control_password": None,
+        })
+        response = self._dispatch_post(handler_cls, "/api/access-point", {
+            "access_point_id": "ap-one", "enabled": False,
+        })
+        self.assertIn(b"200 OK", response.splitlines()[0])
+        payload = json.loads(response.split(b"\r\n\r\n", 1)[1])
+        self.assertFalse(payload["access_points"][0]["administrative_enabled"])
+
+        invalid_id = self._dispatch_post(handler_cls, "/api/access-point", {
+            "access_point_id": "not-configured", "enabled": False,
+        })
+        self.assertIn(b"400 Bad Request", invalid_id.splitlines()[0])
+        invalid_extra = self._dispatch_post(handler_cls, "/api/access-point", {
+            "access_point_id": "ap-one", "enabled": True, "name": "mutate",
+        })
+        self.assertIn(b"400 Bad Request", invalid_extra.splitlines()[0])
+
     def test_recalibrate_api_requires_configured_auth_and_restarts_baseline(self):
         password = "a-strong-test-password"
         engine = SensingEngine(select_backend("simulate"), calibrate_seconds=9)
@@ -7330,7 +8323,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                     "control_password": password,
                 })
                 payload = {
-                    "action": "start", "room_id": "Test room B",
+                    "action": "start", "room_id": "Example room B",
                     "activity": "MOTION",
                 }
                 denied = self._dispatch_post(
@@ -7343,7 +8336,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                 state = json.loads(started.split(b"\r\n\r\n", 1)[1])
                 self.assertEqual(
                     state["fingerprint"]["active_session"]["room_id"],
-                    "Test room B")
+                    "Example room B")
                 stopped = self._dispatch_post(
                     handler_cls, "/api/fingerprint/session", {"action": "stop"},
                     authorization="Bearer " + password)
@@ -7353,24 +8346,24 @@ class ServerAndDashboardTests(unittest.TestCase):
                     result["fingerprint"]["last_session"]["activity"], "MOTION")
                 self.assertEqual(
                     result["fingerprint"]["sessions"][0]["room_id"],
-                    "Test room B")
+                    "Example room B")
                 self.assertEqual(
-                    store.fingerprint_sessions()[0]["room_id"], "Test room B")
+                    store.fingerprint_sessions()[0]["room_id"], "Example room B")
                 denied_reset = self._dispatch_post(
                     handler_cls, "/api/fingerprint/reset", {
-                        "room_id": "Test room B",
+                        "room_id": "Example room B",
                     })
                 self.assertIn(
                     b"401 Unauthorized", denied_reset.splitlines()[0])
                 reset = self._dispatch_post(
                     handler_cls, "/api/fingerprint/reset", {
-                        "room_id": "Test room B",
+                        "room_id": "Example room B",
                     }, authorization="Bearer " + password)
                 self.assertIn(b"200 OK", reset.splitlines()[0])
                 reset_state = json.loads(reset.split(b"\r\n\r\n", 1)[1])
                 self.assertEqual(
                     reset_state["fingerprint"]["last_reset"]["room_id"],
-                    "Test room B")
+                    "Example room B")
                 self.assertEqual(
                     reset_state["fingerprint"]["last_reset"][
                         "sessions_removed"], 1)

@@ -35,8 +35,9 @@ const bssidStatusText = {
   unavailable: 'Unavailable',
   'not-seen': 'No sample observed',
   disabled: 'Disabled',
+  suspended: 'Administratively suspended',
 };
-const sourceBssid = '02:00:00:00:01:04';
+const sourceBssid = '02:7F:FD:00:00:01';
 
 function element() {
   return {
@@ -65,8 +66,8 @@ function statusSnapshot({
   globalMode = 'hybrid',
 } = {}) {
   const rssiRoute = {
-    receiver_id: 'test-esp32',
-    receiver_name: 'ESP32 CSI receiver',
+    receiver_id: 'example-receiver',
+    receiver_name: 'Example receiver',
     measurement: 'rssi',
     bssid: sourceBssid,
     source_scope: 'effective_monitored_source',
@@ -80,8 +81,8 @@ function statusSnapshot({
     ...rssi,
   };
   const csiRoute = {
-    receiver_id: 'test-esp32',
-    receiver_name: 'ESP32 CSI receiver',
+    receiver_id: 'example-receiver',
+    receiver_name: 'Example receiver',
     measurement: 'csi',
     bssid: null,
     source_scope: 'receiver',
@@ -97,10 +98,10 @@ function statusSnapshot({
   return {
     configured_sensing_mode: globalMode,
     receivers: [{
-      id: 'test-esp32',
-      name: 'ESP32 CSI receiver',
+      id: 'example-receiver',
+      name: 'Example receiver',
       node_id: 42,
-      location: 'Test room B',
+      location: 'Example room B',
       enabled: true,
       sensing_mode: 'combined',
       csi_algorithm: 'ravenscope',
@@ -110,8 +111,8 @@ function statusSnapshot({
         channel: 6,
         monitored_source: {
           mac: sourceBssid,
-          ap_name: 'AP D',
-          ap_location: 'Test room C',
+          ap_name: 'Example AP D',
+          ap_location: 'Example room C',
           resolution: 'known',
         },
         effective_source_filter: {mac: sourceBssid},
@@ -119,17 +120,18 @@ function statusSnapshot({
       },
     }],
     sensing_links: [{
-      id: 'test-esp32-csi',
-      receiver: 'test-esp32',
-      receiver_name: 'ESP32 CSI receiver',
-      receiver_location: 'Test room B',
+      id: 'example-receiver-csi',
+      receiver: 'example-receiver',
+      receiver_name: 'Example receiver',
+      receiver_location: 'Example room B',
       node_id: 42,
       measurement: 'csi',
       enabled: true,
       receiver_enabled: true,
+      emitter_gate_suspended: false,
     }],
     sensing_measurements: [{
-      receiver_id: 'test-esp32',
+      receiver_id: 'example-receiver',
       signal_type: 'rssi',
       bssid: sourceBssid,
       rssi_dbm: -64,
@@ -138,7 +140,7 @@ function statusSnapshot({
       quality: 0.7,
       protocol: 'ADR-018',
     }, {
-      receiver_id: 'test-esp32',
+      receiver_id: 'example-receiver',
       signal_type: 'csi',
       bssid: null,
       value: 0.2,
@@ -166,6 +168,7 @@ function renderReceiverSnapshot(snapshot) {
   const row = panel.children[0].children[1];
   return {
     label: row.children[0].children[0].textContent,
+    source: row.children[0].children[1].textContent,
     statuses: row.children[1].children.map(child => child.textContent),
     details: row.children[2].textContent,
   };
@@ -173,7 +176,7 @@ function renderReceiverSnapshot(snapshot) {
 
 test('fresh metadata and fresh RSSI/CSI remain separate visible statuses', () => {
   const rendered = renderReceiverSnapshot(statusSnapshot());
-  assert.equal(rendered.label, 'ESP32 CSI receiver · Node 42');
+  assert.equal(rendered.label, 'Example receiver · Node 42');
   assert.match(rendered.details, /Receiver setting: enabled/);
   assert.match(rendered.details, /Metadata freshness: fresh/);
   assert.match(rendered.statuses[0], /^RSSI: Fresh/);
@@ -213,6 +216,26 @@ test('stale metadata cannot turn fresh RSSI and CSI into a reachability failure'
   assert.match(rendered.statuses[0], /^RSSI: Fresh/);
   assert.match(rendered.statuses[1], /^CSI: Fresh/);
   assert.doesNotMatch(rendered.statuses.join(' '), /reachable/i);
+});
+
+test('administratively suspended CSI stays receiver-level with its AP gate reason', () => {
+  const snapshot = statusSnapshot({
+    csi: {
+      status: 'suspended',
+      enabled: false,
+      effective_enabled: false,
+      emitter_gate_reason: 'effective_source_access_point_disabled',
+      eligible_for_detection: false,
+      contributing: false,
+    },
+  });
+  snapshot.sensing_links[0].emitter_gate_suspended = true;
+  snapshot.sensing_links[0].emitter_gate_access_point_id = 'ap-one';
+  const rendered = renderReceiverSnapshot(snapshot);
+  assert.match(rendered.statuses[1], /^CSI: Administratively suspended/);
+  assert.match(rendered.statuses[1], /effective source access point disabled/);
+  assert.match(rendered.source, /CSI processing suspended by AP administration/);
+  assert.match(rendered.source, /source context only, not per-frame identity/);
 });
 
 test('global mode exclusion is shown per technology without hiding fresh routes', () => {
@@ -257,19 +280,19 @@ test('emitter route rows retain each receiver and measurement status', () => {
     $: selector => selector === '#measurement-list' ? list : element(),
     monitoringTechnologies: () => ['rssi', 'csi'],
     configuredBssidInventory: () => [{
-      label: 'AP D',
+      label: 'Example AP D',
       bssid: sourceBssid,
       routes: [{
         policy: {
-          receiver: 'linux_wifi_receiver',
-          receiver_name: 'Linux Wi-Fi receiver',
+          receiver: 'Linux receiver',
+          receiver_name: 'Linux receiver',
           measurement: 'rssi',
         },
         status: 'fresh',
       }, {
         policy: {
-          receiver: 'test-esp32',
-          receiver_name: 'ESP32 CSI receiver',
+          receiver: 'example-receiver',
+          receiver_name: 'Example receiver',
           measurement: 'rssi',
         },
         status: 'stale',
@@ -282,9 +305,9 @@ test('emitter route rows retain each receiver and measurement status', () => {
   vm.runInContext(measurementRenderSource, context);
   context.renderMeasurements({
     sensing_routes: [{
-      link_id: 'test-esp32-csi',
-      receiver_id: 'test-esp32',
-      receiver_name: 'ESP32 CSI receiver',
+      link_id: 'example-receiver-csi',
+      receiver_id: 'example-receiver',
+      receiver_name: 'Example receiver',
       measurement: 'csi',
       bssid: null,
       status: 'fresh',
@@ -292,13 +315,13 @@ test('emitter route rows retain each receiver and measurement status', () => {
       communication_status: 'communicating',
     }],
     sensing_links: [{
-      id: 'test-esp32-csi',
-      receiver: 'test-esp32',
+      id: 'example-receiver-csi',
+      receiver: 'example-receiver',
       node_id: 42,
       measurement: 'csi',
     }],
     sensing_measurements: [{
-      receiver_id: 'test-esp32',
+      receiver_id: 'example-receiver',
       signal_type: 'csi',
       value: 0.2,
       frequency_mhz: 2437,
@@ -309,15 +332,15 @@ test('emitter route rows retain each receiver and measurement status', () => {
 
   assert.equal(list.children.length, 3);
   assert.equal(list.children[0].children[0].textContent,
-    'AP D · RSSI');
+    'Example AP D · RSSI');
   assert.equal(list.children[0].children[0].children[0].textContent,
-    'Linux Wi-Fi receiver → ' + sourceBssid);
+    'Linux receiver → ' + sourceBssid);
   assert.equal(list.children[0].children[1].textContent, 'Fresh');
   assert.equal(list.children[1].children[0].children[0].textContent,
-    'ESP32 CSI receiver → ' + sourceBssid);
+    'Example receiver → ' + sourceBssid);
   assert.equal(list.children[1].children[1].textContent, 'Stale');
   assert.equal(list.children[2].children[0].textContent,
-    'ESP32 CSI receiver · CSI · receiver-level');
+    'Example receiver · CSI · receiver-level');
   assert.equal(list.children[2].children[1].textContent, 'Fresh');
 });
 
