@@ -19,7 +19,7 @@ Example while armed and moving in a confidently localized room:
 {
   "armed": true,
   "monitor_state": "MOTION",
-  "motion_estimated_location": "Kitchen"
+  "motion_estimated_location": "Example room A"
 }
 ```
 

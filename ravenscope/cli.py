@@ -85,6 +85,10 @@ def main(argv=None) -> int:
                    help="macOS: permit `sudo wdutil` for faster RSSI")
     p.add_argument("--interval", type=float, default=0.4,
                    help="seconds between samples (default 0.4)")
+    p.add_argument(
+        "--receiver-metadata-interval", type=float, default=30.0,
+        metavar="SECONDS",
+        help="ESP32 metadata refresh interval (default 30)")
     p.add_argument("--calibrate", type=float, default=30.0,
                    help="baseline calibration seconds (default 30)")
     p.add_argument(
@@ -95,6 +99,17 @@ def main(argv=None) -> int:
         help="RSSI share for weighted Hybrid fusion, from 0 to 1 (default 0.5)")
     p.add_argument("--db", default="ravenscope.db", help="SQLite log path")
     p.add_argument("--no-store", action="store_true", help="disable logging")
+    p.add_argument(
+        "--csi-iq-capture", default=None, metavar="PATH",
+        help=("write one local, bounded CSI I/Q capture to a new JSONL file "
+              "for same-recording algorithm comparison"))
+    p.add_argument(
+        "--csi-iq-quiet-seconds", type=float, default=30.0, metavar="SECONDS",
+        help="quiet phase length for --csi-iq-capture (default 30; max total 300)")
+    p.add_argument(
+        "--csi-iq-movement-seconds", type=float, default=30.0,
+        metavar="SECONDS",
+        help="movement phase length for --csi-iq-capture (default 30; max total 300)")
     p.add_argument(
         "--history-retention-days", type=int, choices=(7, 30, 90), default=30,
         metavar="{7,30,90}",
@@ -125,6 +140,23 @@ def main(argv=None) -> int:
         metavar="PATH",
         help=("private JSON file for sensing mode, technology-specific "
               "motion thresholds, and per-path baselines"))
+    calibration_action = p.add_mutually_exclusive_group()
+    calibration_action.add_argument(
+        "--export-calibrations", metavar="PATH",
+        help=("export persisted calibration records only; excludes measurement "
+              "history and does not include live-only calibration"))
+    calibration_action.add_argument(
+        "--import-calibrations", metavar="PATH",
+        help=("merge a validated RavenScope calibration export into sensing "
+              "settings; run while RavenScope is stopped"))
+    calibration_action.add_argument(
+        "--import-legacy-api-state", metavar="PATH",
+        help=("import a validated RuView baseline from a pre-export "
+              "/api/state JSON snapshot; run while RavenScope is stopped"))
+    p.add_argument(
+        "--ruview-algorithm-version", type=int, choices=(1,),
+        help=("required explicit version for --import-legacy-api-state; "
+              "the legacy API does not report an algorithm version"))
     p.add_argument(
         "--host", default="127.0.0.1",
         help=("dashboard listen address; use 0.0.0.0 for all local interfaces "
@@ -134,6 +166,38 @@ def main(argv=None) -> int:
     p.add_argument("--headless", action="store_true",
                    help="no server/UI; print state to the terminal")
     args = p.parse_args(argv)
+    if args.ruview_algorithm_version is not None and not (
+            args.import_legacy_api_state):
+        p.error("--ruview-algorithm-version requires --import-legacy-api-state")
+    if args.import_legacy_api_state and (
+            args.ruview_algorithm_version is None):
+        p.error(
+            "--import-legacy-api-state requires an explicitly reviewed "
+            "--ruview-algorithm-version")
+    if (args.export_calibrations or args.import_calibrations or
+            args.import_legacy_api_state):
+        settings = SensingSettingsStore(args.sensing_settings)
+        try:
+            if args.export_calibrations:
+                settings.export_calibrations_to(args.export_calibrations)
+                print(
+                    f"Exported persisted calibration records to "
+                    f"{args.export_calibrations}")
+            elif args.import_calibrations:
+                count = settings.import_calibrations_from(
+                    args.import_calibrations)
+                print(f"Imported {count} calibration record(s)")
+            else:
+                count = settings.import_ruview_api_snapshot_from(
+                    args.import_legacy_api_state,
+                    args.ruview_algorithm_version)
+                print(
+                    f"Imported {count} validated live RuView calibration "
+                    "record(s)")
+        except (OSError, ValueError) as exc:
+            print(f"  ✗ calibration import/export: {exc}", file=sys.stderr)
+            return 2
+        return 0
     control_password = os.environ.get("RAVENSCOPE_CONTROL_PASSWORD")
     if control_password is not None and (
             len(control_password) < 12 or
@@ -145,6 +209,22 @@ def main(argv=None) -> int:
         p.error("--exit-delay must be a finite, non-negative number")
     if not math.isfinite(args.calibrate) or args.calibrate < 0:
         p.error("--calibrate must be a finite, non-negative number")
+    if (not math.isfinite(args.receiver_metadata_interval) or
+            not 0 < args.receiver_metadata_interval <= 3600):
+        p.error("--receiver-metadata-interval must be between 0 and 3600 seconds")
+    if (not math.isfinite(args.csi_iq_quiet_seconds) or
+            not math.isfinite(args.csi_iq_movement_seconds) or
+            args.csi_iq_quiet_seconds <= 0 or
+            args.csi_iq_movement_seconds <= 0 or
+            args.csi_iq_quiet_seconds + args.csi_iq_movement_seconds > 300):
+        p.error(
+            "CSI I/Q capture phases must be positive and total at most 300 seconds")
+    if (not args.csi_iq_capture and
+            (args.csi_iq_quiet_seconds != 30.0 or
+             args.csi_iq_movement_seconds != 30.0)):
+        p.error(
+            "--csi-iq-quiet-seconds and --csi-iq-movement-seconds "
+            "require --csi-iq-capture")
     if (not math.isfinite(args.hybrid_rssi_weight) or
             not 0 <= args.hybrid_rssi_weight <= 1):
         p.error("--hybrid-rssi-weight must be between 0 and 1")
@@ -162,6 +242,10 @@ def main(argv=None) -> int:
         p.error("--strict-own-network requires --allow-bssid or --config")
     if topology and args.allow_ssid:
         p.error("--allow-ssid cannot be combined with --config")
+    if args.csi_iq_capture and not any(
+            link["measurement"] == "csi" and link["enabled"]
+            for link in (topology or {}).get("sensing_links", ())):
+        p.error("--csi-iq-capture requires an enabled CSI sensing link in --config")
 
     print(_BANNER)
     rssi_backends = {}
@@ -212,20 +296,21 @@ def main(argv=None) -> int:
     print(f"  RuView CSI core : {'detected v'+str(rv.version) if rv.installed else 'not installed'}")
     print(f"  sample interval : {args.interval:.2f}s   calibration: {args.calibrate:.0f}s")
     csi_backend = None
-    csi_node_configurations = {}
+    csi_receiver_configurations = {}
     csi_receivers = {
         receiver["id"]: receiver
         for receiver in (topology or {}).get("receivers", ())
         if receiver["type"] == "esp32_csi"
     }
-    linked_csi_receivers = {
+    linked_esp32_receivers = {
         link["receiver"] for link in (topology or {}).get("sensing_links", ())
-        if link["measurement"] == "csi" and link["enabled"]
+        if link["measurement"] in ("rssi", "csi") and link["enabled"] and
+        link["receiver"] in csi_receivers
     }
-    if linked_csi_receivers:
+    if linked_esp32_receivers:
         active_csi_receivers = [
             csi_receivers[receiver_id]
-            for receiver_id in sorted(linked_csi_receivers)
+            for receiver_id in sorted(linked_esp32_receivers)
         ]
         bind_values = {
             (receiver["bind_address"], receiver["port"])
@@ -239,22 +324,44 @@ def main(argv=None) -> int:
             return 2
         csi_bind, csi_port = next(iter(bind_values))
         for receiver in active_csi_receivers:
-            csi_node_configurations[receiver["node_id"]] = {
+            csi_receiver_configurations[receiver["id"]] = {
                 "allowed_sources": receiver["allowed_sources"],
                 "calibration_seconds": receiver["calibration_seconds"],
+                "algorithm": receiver.get("csi_algorithm", "ravenscope"),
+                "ruview_top_k": receiver.get("ruview_top_k", 8),
+                "ruview_presence_threshold": receiver.get(
+                    "ruview_presence_threshold", 0.0),
+                "ruview_max_subcarriers": receiver.get(
+                    "ruview_max_subcarriers", 128),
             }
         try:
             csi_backend = CsiUdpBackend(
-                node_configurations=csi_node_configurations,
+                receiver_configurations=csi_receiver_configurations,
                 bind_address=csi_bind, port=csi_port,
-                calibration_seconds=args.calibrate)
-        except ValueError as exc:
+                calibration_seconds=args.calibrate,
+                iq_capture_path=args.csi_iq_capture,
+                iq_capture_quiet_seconds=args.csi_iq_quiet_seconds,
+                iq_capture_movement_seconds=args.csi_iq_movement_seconds)
+        except (OSError, ValueError) as exc:
             print(f"  ✗ CSI configuration: {exc}", file=sys.stderr)
             backend.close()
             return 2
+        if args.csi_iq_capture:
+            if not csi_backend.available():
+                csi_backend.close()
+                backend.close()
+                print(
+                    "  ✗ CSI I/Q capture requires the CSI UDP receiver to start",
+                    file=sys.stderr)
+                return 2
+            print(
+                f"  raw CSI I/Q     : {args.csi_iq_capture} "
+                f"({args.csi_iq_quiet_seconds:g}s quiet, then "
+                f"{args.csi_iq_movement_seconds:g}s movement)")
         print(
             f"  CSI receivers   : UDP {csi_bind}:{csi_port} "
-            f"({len(csi_node_configurations)} authorized node(s))")
+            f"({len(csi_receiver_configurations)} configured receiver(s); "
+            "runtime IDs await /ota/status)")
     else:
         print("  CSI receiver    : not configured (RSSI remains available)")
     if backend.quantity == "proxy":
@@ -290,7 +397,8 @@ def main(argv=None) -> int:
             if receiver.get("type") == "linux_wifi" else None),
         topology_config=topology or {},
         hybrid_fusion=args.hybrid_fusion,
-        hybrid_rssi_weight=args.hybrid_rssi_weight)
+        hybrid_rssi_weight=args.hybrid_rssi_weight,
+        receiver_metadata_interval=args.receiver_metadata_interval)
     engine.start()
 
     if args.headless:

@@ -168,20 +168,44 @@ class ReceiverMeasurement:
     def from_mapping(cls, row: Mapping):
         signal_type = str(row.get("signal_type", ""))
         features = {}
+        value = None
         try:
             value = float(row["value"])
         except (KeyError, TypeError, ValueError, OverflowError):
-            if row.get("frequency_mhz") is None:
+            if (row.get("frequency_mhz") is None and
+                    not (signal_type == "rssi" and
+                         row.get("rssi_dbm") is not None)):
                 raise ValueError(
                     "measurement requires a numeric value or radio frequency")
-        else:
-            features[("rssi_dbm" if signal_type == "rssi" else
-                      "motion_score")] = value
+        if signal_type == "rssi":
+            raw_rssi = row.get("rssi_dbm")
+            if raw_rssi is None:
+                raw_rssi = value
+            if raw_rssi is not None:
+                features["rssi_dbm"] = raw_rssi
+            score = row.get("motion_score")
+            if score is None and row.get("metric") == "motion_score":
+                score = value
+            if score is not None:
+                features["motion_score"] = score
+        elif value is not None:
+            features["motion_score"] = value
         quality = row.get("quality")
         if quality is not None:
             features["signal_quality"] = quality
-        if signal_type == "rssi" and row.get("baseline") is not None:
-            features["rssi_baseline"] = row["baseline"]
+        if signal_type == "rssi":
+            baseline = row.get("rssi_baseline_dbm")
+            if baseline is None:
+                baseline = row.get("baseline")
+            if baseline is not None:
+                features["rssi_baseline"] = baseline
+            deviation = row.get("rssi_deviation_db")
+            if deviation is None and baseline is not None:
+                raw_rssi = features.get("rssi_dbm")
+                if raw_rssi is not None:
+                    deviation = float(raw_rssi) - float(baseline)
+            if deviation is not None:
+                features["rssi_deviation_db"] = deviation
         return cls(
             receiver_id=str(row.get("receiver_id", "")),
             transmitter_bssid=(

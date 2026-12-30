@@ -175,8 +175,12 @@ def load_topology(path: str) -> dict:
                 "access_points": {"name", "location", "bssids"},
                 "receivers": {
                     "name", "type", "location", "interface", "node_id",
+                    "expected_node_id",
                     "allowed_sources", "bind_address", "port",
-                    "calibration_seconds",
+                    "management_address",
+                    "calibration_seconds", "csi_algorithm",
+                    "ruview_top_k", "ruview_presence_threshold",
+                    "ruview_max_subcarriers",
                 },
                 "sensing_links": {
                     "receiver", "measurement", "enabled",
@@ -263,7 +267,6 @@ def load_topology(path: str) -> dict:
         ap_by_id[ap["id"]] = ap
 
     receiver_by_id = {}
-    node_ids = set()
     linux_receivers = []
     for receiver in receivers:
         required = {"name", "location", "type"}
@@ -285,22 +288,33 @@ def load_topology(path: str) -> dict:
                 receiver["interface"], "Linux Wi-Fi interface")
             linux_receivers.append(receiver)
             for forbidden in (
-                    "node_id", "allowed_sources", "bind_address", "port",
-                    "calibration_seconds"):
+                    "node_id", "expected_node_id", "allowed_sources",
+                    "bind_address", "port",
+                    "management_address",
+                    "calibration_seconds", "csi_algorithm", "ruview_top_k",
+                    "ruview_presence_threshold", "ruview_max_subcarriers"):
                 if forbidden in receiver:
                     raise ValueError(
                         f"linux_wifi receiver cannot set {forbidden}")
         else:
             if "interface" in receiver:
                 raise ValueError("esp32_csi receiver cannot set interface")
-            if "node_id" not in receiver:
+            # Keep the legacy node_id field readable for compatibility, but
+            # only the explicitly named expected_node_id is a strict runtime
+            # expectation in dynamic identity mode.
+            if "node_id" in receiver and "expected_node_id" in receiver:
                 raise ValueError(
-                    f"esp32_csi receiver {receiver['id']!r} requires node_id")
-            node_id = _as_int(receiver["node_id"], "CSI node_id", 0, 255)
-            if node_id in node_ids:
-                raise ValueError(f"CSI node_id {node_id} is assigned more than once")
-            node_ids.add(node_id)
-            receiver["node_id"] = node_id
+                    f"receiver {receiver['id']!r} cannot set both node_id "
+                    "and expected_node_id")
+            expected_node_id = receiver.get(
+                "expected_node_id", receiver.get("node_id"))
+            if expected_node_id is not None:
+                clean_expected = _as_int(
+                    expected_node_id, "expected CSI node_id", 0, 255)
+                if "expected_node_id" in receiver:
+                    receiver["expected_node_id"] = clean_expected
+                else:
+                    receiver["node_id"] = clean_expected
             sources = receiver.get("allowed_sources", [])
             if not sources:
                 raise ValueError(
@@ -316,6 +330,14 @@ def load_topology(path: str) -> dict:
                     raise ValueError("CSI allowed sources must be IPv4 networks")
                 networks.append(str(network))
             receiver["allowed_sources"] = tuple(networks)
+            if "management_address" in receiver:
+                receiver["management_address"] = _scalar(
+                    receiver["management_address"], "management_address")
+                try:
+                    ipaddress.IPv4Address(receiver["management_address"])
+                except ipaddress.AddressValueError as exc:
+                    raise ValueError(
+                        "management_address must be an IPv4 address") from exc
             receiver["bind_address"] = _scalar(
                 receiver.get("bind_address", "0.0.0.0"), "CSI bind_address")
             try:
@@ -332,6 +354,34 @@ def load_topology(path: str) -> dict:
                 raise ValueError(
                     "CSI calibration_seconds must be finite and non-negative")
             receiver["calibration_seconds"] = calibration
+            algorithm = _scalar(
+                receiver.get("csi_algorithm", "ravenscope"),
+                "CSI algorithm").lower()
+            if algorithm not in ("ravenscope", "ruview_reference"):
+                raise ValueError(
+                    "csi_algorithm must be ravenscope or ruview_reference")
+            receiver["csi_algorithm"] = algorithm
+            receiver["ruview_top_k"] = _as_int(
+                str(receiver.get("ruview_top_k", "8")),
+                "RuView top-K", 1, 32)
+            try:
+                presence_threshold = float(
+                    receiver.get("ruview_presence_threshold", "0"))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(
+                    "ruview_presence_threshold must be a number") from exc
+            if (not math.isfinite(presence_threshold) or
+                    not 0.0 <= presence_threshold <= 65.535):
+                raise ValueError(
+                    "ruview_presence_threshold must be between 0 and 65.535")
+            receiver["ruview_presence_threshold"] = presence_threshold
+            max_subcarriers = _as_int(
+                str(receiver.get("ruview_max_subcarriers", "128")),
+                "RuView max subcarriers", 128, 256)
+            if max_subcarriers not in (128, 256):
+                raise ValueError(
+                    "ruview_max_subcarriers must be 128 or 256")
+            receiver["ruview_max_subcarriers"] = max_subcarriers
         receiver_by_id[receiver["id"]] = receiver
     linux_interfaces = [receiver["interface"] for receiver in linux_receivers]
     if len(set(linux_interfaces)) != len(linux_interfaces):
@@ -351,14 +401,14 @@ def load_topology(path: str) -> dict:
         measurement = _scalar(link["measurement"], "sensing-link measurement").lower()
         if measurement not in ("rssi", "csi"):
             raise ValueError("sensing-link measurement must be rssi or csi")
-        if measurement == "rssi" and not aps:
+        receiver_type = receiver_by_id[receiver_id]["type"]
+        if (measurement == "rssi" and receiver_type == "linux_wifi" and
+                not aps):
             raise ValueError(
                 "RSSI sensing links require at least one authorized access point")
-        receiver_type = receiver_by_id[receiver_id]["type"]
-        if ((measurement == "rssi" and receiver_type != "linux_wifi") or
-                (measurement == "csi" and receiver_type != "esp32_csi")):
+        if (measurement == "csi" and receiver_type != "esp32_csi"):
             raise ValueError(
-                f"{measurement} sensing links require a matching receiver type")
+                "CSI sensing links require an esp32_csi receiver")
         link["measurement"] = measurement
         link["enabled"] = (
             _as_bool(link["enabled"], "sensing-link enabled")
@@ -372,7 +422,13 @@ def load_topology(path: str) -> dict:
         link["receiver_location"] = receiver_by_id[receiver_id]["location"]
         link["receiver_type"] = receiver_type
         if measurement == "csi":
-            link["node_id"] = receiver_by_id[receiver_id]["node_id"]
+            expected_node_id = receiver_by_id[receiver_id].get(
+                "expected_node_id",
+                receiver_by_id[receiver_id].get("node_id"))
+            if expected_node_id is not None:
+                # Compatibility for old topology/API consumers. The dynamic
+                # route is populated only from validated runtime metadata.
+                link["node_id"] = expected_node_id
 
     return config
 
@@ -429,18 +485,34 @@ def save_topology(path: str, config: dict) -> None:
                     lines.append(
                         f"    interface: {json.dumps(record['interface'])}")
                 else:
-                    lines.extend([
-                        f"    node_id: {record['node_id']}",
-                        "    allowed_sources:",
-                    ])
+                    if record.get("expected_node_id") is not None:
+                        lines.append(
+                            "    expected_node_id: "
+                            f"{record['expected_node_id']}")
+                    elif record.get("node_id") is not None:
+                        lines.append(f"    node_id: {record['node_id']}")
+                    lines.append("    allowed_sources:")
                     lines.extend(
                         f"      - {json.dumps(source)}"
                         for source in record["allowed_sources"])
+                    if record.get("management_address"):
+                        lines.append(
+                            "    management_address: "
+                            f"{json.dumps(record['management_address'])}")
                     lines.append(
                         f"    bind_address: {json.dumps(record['bind_address'])}")
                     lines.append(f"    port: {record['port']}")
                     lines.append(
                         f"    calibration_seconds: {record['calibration_seconds']:g}")
+                    lines.extend([
+                        "    csi_algorithm: "
+                        f"{json.dumps(record.get('csi_algorithm', 'ravenscope'))}",
+                        f"    ruview_top_k: {record.get('ruview_top_k', 8)}",
+                        "    ruview_presence_threshold: "
+                        f"{record.get('ruview_presence_threshold', 0.0):g}",
+                        "    ruview_max_subcarriers: "
+                        f"{record.get('ruview_max_subcarriers', 128)}",
+                    ])
             else:
                 lines.extend([
                     f"    receiver: {json.dumps(record['receiver'])}",

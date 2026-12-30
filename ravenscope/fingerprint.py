@@ -29,13 +29,14 @@ _FUSION_WINDOW_SECONDS = 2.5
 _FRESHNESS_SECONDS = 5.0
 _MIN_PATH_COVERAGE = 0.5
 _MIN_FEATURE_COVERAGE = 0.75
+_RECEIVER_SOURCE_SIGNATURE_VERSION = 2
 _FEATURES_BY_TYPE = {
     "rssi": ("rssi_dbm", "rssi_variance", "rssi_baseline",
-             "signal_quality"),
+             "rssi_deviation_db", "motion_score", "signal_quality"),
     "csi": ("motion_score", "signal_quality"),
 }
 _CLASSIFIER_FEATURES_BY_TYPE = {
-    "rssi": ("rssi_dbm", "rssi_variance"),
+    "rssi": ("rssi_dbm", "rssi_variance", "motion_score"),
     "csi": ("motion_score",),
 }
 _SCALE_FLOORS = {
@@ -91,13 +92,17 @@ class FingerprintManager:
         self._active_measurement_types = None
         self._active_session: Optional[dict] = None
         self._last_snapshot = {}
+        self._topology = {}
+        self._receiver_sources = {}
         if self.store:
             self.store.interrupt_active_fingerprint_sessions(time.time())
         self.update_topology({})
 
     @staticmethod
     def _topology_paths(
-            topology: dict) -> Dict[Tuple[str, Optional[str], str], dict]:
+            topology: dict,
+            receiver_sources: Optional[dict] = None
+            ) -> Dict[Tuple[str, Optional[str], str], dict]:
         receivers = {
             receiver["id"]: receiver
             for receiver in (topology or {}).get("receivers", ())
@@ -121,26 +126,121 @@ class FingerprintManager:
                 )
                 if key in receiver
             }
-            if signal_type == "csi":
+            source = (receiver_sources or {}).get(receiver["id"], {})
+            monitored = source.get("monitored_source", {})
+            source_bssid = (
+                monitored.get("mac")
+                if monitored.get("resolution") in ("known", "unknown")
+                else None)
+            source_context_id = source.get("source_context_id")
+            ap = next(
+                (item for item in (topology or {}).get("access_points", ())
+                 if item.get("id") == monitored.get("ap_id")), None)
+            attribution = (
+                "effective_monitored_source"
+                if source_bssid else "receiver")
+            source_name = (
+                ap.get("name") if ap else
+                f"Unresolved effective source · {source_bssid}"
+                if source_bssid else
+                "Receiver-level source unknown")
+            if signal_type == "rssi" and receiver.get("type") == "esp32_csi":
                 identity = json.dumps({
                     "receiver": relevant_receiver,
-                    "measurement_type": signal_type,
-                    "attribution_level": "receiver",
+                    "measurement_type": "rssi",
+                    "attribution_level": attribution,
+                    "source_context_id": source_context_id,
+                    "source_filter_mac": monitored.get("mac"),
+                    "source_resolution": monitored.get("resolution"),
+                    "protocol": "ADR-018",
                 }, sort_keys=True, separators=(",", ":"), default=list)
                 signature = hashlib.sha256(
                     identity.encode("utf-8")).hexdigest()
-                path = _path_id(receiver["id"], None, signal_type)
+                path = _path_id(receiver["id"], source_bssid, signal_type)
                 paths[path] = {
                     "receiver_id": receiver["id"],
                     "receiver_name": receiver.get("name", receiver["id"]),
                     "receiver_location": receiver.get("location", ""),
-                    "transmitter_bssid": None,
+                    "transmitter_bssid": source_bssid,
                     "measurement_type": signal_type,
-                    "access_point_id": None,
-                    "access_point_name": "Receiver-level CSI",
-                    "access_point_location": receiver.get("location", ""),
+                    "access_point_id": ap.get("id") if ap else None,
+                    "access_point_name": f"{source_name} · RSSI",
+                    "access_point_location": ap.get("location", "") if ap else "",
+                    "attribution_level": attribution,
+                    "source_filter_mac": monitored.get("mac"),
+                    "source_resolution": monitored.get("resolution"),
+                    "radio_channel": source.get("channel"),
+                    "metadata_freshness": source.get(
+                        "metadata_freshness", source.get("status")),
                     "path_signature": signature,
+                    "path_signature_version":
+                        _RECEIVER_SOURCE_SIGNATURE_VERSION,
                 }
+                continue
+            if signal_type == "csi":
+                identity = json.dumps({
+                    "receiver": relevant_receiver,
+                    "measurement_type": signal_type,
+                    "attribution_level": attribution,
+                    "source_context_id": source_context_id,
+                    "source_filter_mac": monitored.get("mac"),
+                    "source_resolution": monitored.get("resolution"),
+                }, sort_keys=True, separators=(",", ":"), default=list)
+                signature = hashlib.sha256(
+                    identity.encode("utf-8")).hexdigest()
+                path = _path_id(receiver["id"], source_bssid, signal_type)
+                paths[path] = {
+                    "receiver_id": receiver["id"],
+                    "receiver_name": receiver.get("name", receiver["id"]),
+                    "receiver_location": receiver.get("location", ""),
+                    "transmitter_bssid": source_bssid,
+                    "measurement_type": signal_type,
+                    "access_point_id": ap.get("id") if ap else None,
+                    "access_point_name": f"{source_name} · CSI",
+                    "access_point_location": ap.get("location", "") if ap else "",
+                    "attribution_level": attribution,
+                    "source_filter_mac": monitored.get("mac"),
+                    "source_resolution": monitored.get("resolution"),
+                    "radio_channel": source.get("channel"),
+                    "metadata_freshness": source.get(
+                        "metadata_freshness", source.get("status")),
+                    "path_signature": signature,
+                    "path_signature_version":
+                        _RECEIVER_SOURCE_SIGNATURE_VERSION,
+                }
+                if receiver.get("type") == "esp32_csi":
+                    rssi_identity = json.dumps({
+                        "receiver": relevant_receiver,
+                        "measurement_type": "rssi",
+                        "attribution_level": attribution,
+                        "source_context_id": source_context_id,
+                        "source_filter_mac": monitored.get("mac"),
+                        "source_resolution": monitored.get("resolution"),
+                        "protocol": "ADR-018",
+                    }, sort_keys=True, separators=(",", ":"), default=list)
+                    rssi_signature = hashlib.sha256(
+                        rssi_identity.encode("utf-8")).hexdigest()
+                    rssi_path = _path_id(
+                        receiver["id"], source_bssid, "rssi")
+                    paths[rssi_path] = {
+                        "receiver_id": receiver["id"],
+                        "receiver_name": receiver.get("name", receiver["id"]),
+                        "receiver_location": receiver.get("location", ""),
+                        "transmitter_bssid": source_bssid,
+                        "measurement_type": "rssi",
+                        "access_point_id": ap.get("id") if ap else None,
+                        "access_point_name": f"{source_name} · RSSI",
+                        "access_point_location": ap.get("location", "") if ap else "",
+                        "attribution_level": attribution,
+                        "source_filter_mac": monitored.get("mac"),
+                        "source_resolution": monitored.get("resolution"),
+                        "radio_channel": source.get("channel"),
+                        "metadata_freshness": source.get(
+                            "metadata_freshness", source.get("status")),
+                        "path_signature": rssi_signature,
+                        "path_signature_version":
+                            _RECEIVER_SOURCE_SIGNATURE_VERSION,
+                    }
                 continue
             for ap in access_points.values():
                 for bssid in ap.get("bssids", ()):
@@ -185,7 +285,10 @@ class FingerprintManager:
 
     def update_topology(self, topology: dict) -> None:
         with self._lock:
-            paths = self._topology_paths(topology)
+            self._topology = deepcopy(topology or {})
+            paths = self._topology_paths(
+                self._topology, self._receiver_sources)
+            self._reset_changed_path_state_locked(paths)
             self._path_frequencies = {
                 path: frequency
                 for path, frequency in self._path_frequencies.items()
@@ -194,6 +297,64 @@ class FingerprintManager:
             self._paths = paths
             self._rebuild_locked()
             self._last_snapshot = self._make_snapshot_locked({})
+
+    def update_receiver_sources(self, receiver_sources: dict) -> None:
+        """Rebuild paths when metadata changes a receiver's monitored source."""
+        with self._lock:
+            self._receiver_sources = deepcopy(receiver_sources or {})
+            paths = self._topology_paths(
+                self._topology, self._receiver_sources)
+            signatures_unchanged = (
+                set(paths) == set(self._paths) and
+                all(
+                    paths[path].get("path_signature") ==
+                    self._paths[path].get("path_signature") and
+                    paths[path].get("path_signature_version", 1) ==
+                    self._paths[path].get("path_signature_version", 1)
+                    for path in paths
+                ))
+            if signatures_unchanged:
+                self._paths = paths
+                for path, info in paths.items():
+                    status = self._path_status.get(path)
+                    if status is not None:
+                        status.update(info)
+                self._last_snapshot = self._make_snapshot_locked(
+                    self._last_values)
+                return
+            self._reset_changed_path_state_locked(paths)
+            self._path_frequencies = {
+                path: frequency
+                for path, frequency in self._path_frequencies.items()
+                if path in paths
+            }
+            self._paths = paths
+            self._rebuild_locked()
+            self._last_snapshot = self._make_snapshot_locked(self._last_values)
+
+    def _reset_changed_path_state_locked(self, paths: dict) -> None:
+        """Drop rolling runtime data when a fingerprint path identity changes."""
+        changed = {
+            path for path in set(self._paths) | set(paths)
+            if self._paths.get(path, {}).get("path_signature") !=
+            paths.get(path, {}).get("path_signature") or
+            self._paths.get(path, {}).get("path_signature_version", 1) !=
+            paths.get(path, {}).get("path_signature_version", 1)
+        }
+        if not changed:
+            return
+        self._path_frequencies = {
+            path: frequency for path, frequency in self._path_frequencies.items()
+            if path not in changed
+        }
+        self._rssi_windows = {
+            path: values for path, values in self._rssi_windows.items()
+            if path not in changed
+        }
+        for feature in list(self._last_values):
+            if feature[:3] in changed:
+                self._last_values.pop(feature, None)
+                self._last_times.pop(feature, None)
 
     def start_session(self, room_id: str, activity: str,
                       now: Optional[float] = None) -> dict:
@@ -322,6 +483,8 @@ class FingerprintManager:
                             "measurement_type": signal_type,
                             "feature_name": feature_name,
                             "value": feature_value,
+                            "path_signature_version": int(
+                                path_info.get("path_signature_version", 1)),
                             "path_signature": self._current_path_signature(
                                 path, path_info),
                         })
@@ -378,15 +541,20 @@ class FingerprintManager:
             path = _path_id(
                 row["receiver_id"], row["transmitter_bssid"],
                 row["measurement_type"])
-            historical_signatures[path].add(row["path_signature"])
-            records_by_path[(path, row["path_signature"])].append(row)
+            signature_version = int(row.get("path_signature_version", 1))
+            signature = (signature_version, row["path_signature"])
+            historical_signatures[path].add(signature)
+            records_by_path[(path, *signature)].append(row)
 
         for path, info in self._paths.items():
             signature = self._current_path_signature(path, info)
-            rows = records_by_path.get((path, signature), [])
+            signature_version = int(info.get("path_signature_version", 1))
+            rows = records_by_path.get(
+                (path, signature_version, signature), [])
             has_old = any(
-                old_signature != signature
-                for old_signature in historical_signatures.get(path, set()))
+                old_version != signature_version or old_signature != signature
+                for old_version, old_signature
+                in historical_signatures.get(path, set()))
             model = self._build_path_model(rows, info)
             if model:
                 self._models[path] = model
@@ -396,13 +564,26 @@ class FingerprintManager:
                 status, reason = "Partially Calibrated", (
                     "More labeled quiet-baseline or room-motion sessions are needed.")
             elif has_old:
+                old_versions = sorted({
+                    version
+                    for version, _old_signature
+                    in historical_signatures.get(path, set())
+                })
+                version_note = (
+                    f" Fingerprint signature version {old_versions[-1]} "
+                    f"does not match current version {signature_version}; "
+                    "recapture is required."
+                    if old_versions and signature_version not in old_versions
+                    else "")
                 status, reason = "Stale", (
-                    "Receiver, transmitter, or radio configuration changed.")
+                    "Receiver, source attribution, or radio configuration "
+                    f"changed.{version_note}")
             else:
                 status, reason = "Needs Calibration", (
                     "Capture a quiet baseline and labeled room motion.")
             self._path_status[path] = {
                 **info, "status": status, "reason": reason,
+                "path_signature_version": signature_version,
                 "frequency_mhz": self._path_frequencies.get(path),
                 "validation_accuracy": (
                     model["accuracy"] if model else None),
@@ -411,12 +592,14 @@ class FingerprintManager:
         for path, signatures in historical_signatures.items():
             if path in self._paths:
                 continue
-            signature = sorted(signatures)[-1] if signatures else ""
+            signature_version, signature = (
+                sorted(signatures)[-1] if signatures else (1, ""))
             self._path_status[path] = {
                 "receiver_id": path[0],
                 "transmitter_bssid": path[1],
                 "measurement_type": path[2],
                 "path_signature": signature,
+                "path_signature_version": signature_version,
                 "status": "Stale",
                 "archived": True,
                 "reason": "Receiver path is no longer enabled; history is retained.",
@@ -509,6 +692,8 @@ class FingerprintManager:
                 info["receiver_id"], info["transmitter_bssid"],
                 info["measurement_type"]),
             "path_signature": rows[0]["path_signature"],
+            "path_signature_version": int(
+                rows[0].get("path_signature_version", 1)),
             "feature_names": sorted(feature_names),
             "baseline": baseline,
             "scales": scales,
@@ -733,9 +918,12 @@ class FingerprintManager:
             training_entry = training_rooms.setdefault(item["room_id"], {
                 "room_id": item["room_id"],
                 "sessions": 0,
+                "completed_sessions": 0,
                 "activities": set(),
             })
             training_entry["sessions"] += 1
+            training_entry["completed_sessions"] += (
+                item["status"] == "complete")
             training_entry["activities"].add(item["activity"])
         training_rooms = [
             {
@@ -743,6 +931,52 @@ class FingerprintManager:
                 "activities": sorted(training_entry["activities"]),
             }
             for _room_id, training_entry in sorted(training_rooms.items())
+        ]
+        training_by_room = {
+            item["room_id"]: item for item in training_rooms
+        }
+        room_cohorts = defaultdict(lambda: defaultdict(int))
+        for model in active_models.values():
+            room_set = tuple(sorted(model["centers"]))
+            for room_id in room_set:
+                room_cohorts[room_id][room_set] += 1
+        room_ids = set(room_cohorts)
+        room_ids.update(
+            item["room_id"] for item in training_rooms
+            if any(activity != "EMPTY" for activity in item["activities"]))
+        room_fingerprints = []
+        for room_id in sorted(room_ids):
+            cohorts = room_cohorts.get(room_id, {})
+            best_cohort_count = max(cohorts.values(), default=0)
+            if active_models:
+                coverage = best_cohort_count / len(active_models)
+            else:
+                coverage = 0.0
+            required_paths = math.ceil(
+                len(active_models) * _MIN_PATH_COVERAGE)
+            training = training_by_room.get(room_id, {})
+            activities = training.get("activities", [])
+            if best_cohort_count and best_cohort_count >= required_paths:
+                room_status = "fingerprinted"
+            elif best_cohort_count:
+                room_status = "partial"
+            elif "MOTION" in activities:
+                room_status = "training"
+            else:
+                room_status = "needs_motion"
+            room_fingerprints.append({
+                "room_id": room_id,
+                "status": room_status,
+                "validated_path_count": best_cohort_count,
+                "active_path_count": len(active_models),
+                "path_coverage": round(coverage, 3),
+                "sessions": training.get("sessions", 0),
+                "completed_sessions": training.get("completed_sessions", 0),
+                "activities": activities,
+            })
+        rooms = [
+            item["room_id"] for item in room_fingerprints
+            if item["status"] == "fingerprinted"
         ]
         return {
             "status": status,
@@ -766,6 +1000,12 @@ class FingerprintManager:
                     "receiver_id": item["path"][0],
                     "transmitter_bssid": item["path"][1],
                     "measurement_type": item["path"][2],
+                    "attribution_level": self._paths.get(
+                        item["path"], {}).get("attribution_level", "receiver"),
+                    "access_point_name": self._paths.get(
+                        item["path"], {}).get("access_point_name", ""),
+                    "radio_channel": self._paths.get(
+                        item["path"], {}).get("radio_channel"),
                     "timestamp": item["timestamp"],
                     "age_seconds": round(now - item["timestamp"], 3),
                     "feature_coverage": round(item["feature_coverage"], 3),
@@ -776,6 +1016,7 @@ class FingerprintManager:
             ],
             "minimum_sessions_per_room": _MIN_SESSIONS_PER_ROOM,
             "rooms": rooms,
+            "room_fingerprints": room_fingerprints,
             "training_rooms": training_rooms,
             "sessions_total": len(sessions),
             "sessions": [
