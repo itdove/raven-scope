@@ -1743,6 +1743,20 @@ were changed.
 databases, screenshots, exports, device/network identifiers, and local evidence
 paths are excluded from this publication.
 
+**Accepted pre-merge correction:** Review found that RSSI graph construction
+seeded measurement-series entries from configured AP inventory, so routes with
+no observations appeared in the normal legend. `buildGraphSeries()` now leaves
+RSSI inventory in path/status details and the legend requires an actual
+in-range measurement. ESP32 RSSI history is matched to the fresh effective
+source and radio context; receiver-level and inactive historical identities
+remain distinct. Regression coverage includes no-sample routes, disabled and
+inactive history, source/context mismatch, receiver-level history, range
+filtering, and real zero-valued scores. The correction is commit `29b4d92` in
+[PR #7](https://github.com/itdove/raven-scope/pull/7). Its GitHub PR state and
+merge commit are the canonical merge-status record. Focused graph tests passed
+35/35; the complete JavaScript suite passed 82/82; Python passed 276 tests and
+52 subtests; `compileall` and `git diff --check` passed.
+
 ### Phase 3.3 — Multi-receiver radar
 
 **Status:** Roadmap only; not started.
