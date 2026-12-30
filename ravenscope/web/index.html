@@ -2075,6 +2075,11 @@ function currentGraphSourceBssid(link){
     return '';
   return normalizedGraphBssid(link.monitored_source_bssid);
 }
+function currentEsp32RssiGraphLinkId(link){
+  const bssid=currentGraphSourceBssid(link)||'receiver-level';
+  const context=link.radio_link_context_id||link.source_context_id;
+  return `${link.receiver}|${bssid}|rssi${context?`|${context}`:''}`;
+}
 function rawRssiGraphLinkId(row){
   const linkId=String(row.link_id||
     `${row.receiver_id||row.receiver||'unknown'}|`+
@@ -2099,6 +2104,10 @@ function matchingGraphLink(row,links,receivers){
     graphLinkTypes(link,receiver).includes(type));
   const linkId=String(row.link_id||'');
   const bssid=normalizedGraphBssid(row.bssid);
+  if(receiver?.type==='esp32_csi'&&type==='rssi'){
+    return candidates.find(link=>
+      linkId&&linkId===currentEsp32RssiGraphLinkId(link))||null;
+  }
   const exact=candidates.find(link=>{
     const identity=link.measurement==='csi'
       ?normalizedGraphBssid(link.monitored_source_bssid)||'receiver-level'
@@ -2135,25 +2144,7 @@ function buildGraphSeries(rows,links,accessPoints,receivers,snapshot){
     const receiver=receiverById.get(link.receiver)||{};
     const configuredEnabled=link.configured_enabled!==false;
     const receiverEnabled=link.receiver_enabled!==false&&receiver.enabled!==false;
-    if(link.measurement==='rssi'){
-      aps.forEach(ap=>(ap.bssids||[]).forEach(rawBssid=>{
-        const bssid=normalizedGraphBssid(rawBssid);
-        const pathEnabled=!(disabledByReceiver[link.receiver]||[])
-          .some(item=>normalizedGraphBssid(item)===bssid);
-        const row={
-          link_id:`${link.receiver}|${bssid}|rssi`,receiver_id:link.receiver,
-          receiver_name:link.receiver_name||receiver.name,
-          receiver_location:link.receiver_location||receiver.location,
-          signal_type:'rssi',bssid,attribution_level:'transmitter',
-          access_point_name:ap.name,access_point_location:ap.location,
-        };
-        ensureGraphSeries(map,row,'rssi',aps,{
-          configured:true,pathEnabled:configuredEnabled&&pathEnabled,
-          receiverEnabled,sourceMethod:'receiver-observed BSSID',
-        });
-      }));
-      return;
-    }
+    if(link.measurement==='rssi')return;
     graphLinkTypes(link,receiver).forEach(type=>{
       const source=link.monitored_source||{};
       const sourceBssid=currentGraphSourceBssid(link);
@@ -2194,25 +2185,48 @@ function buildGraphSeries(rows,links,accessPoints,receivers,snapshot){
     const metadataFresh=match?.metadata_status==='fresh'&&
       match?.source_transition_pending!==true;
     const linkId=String(row.link_id||'');
+    const currentRoutes=Array.isArray(snapshot?.sensing_routes)
+      ?snapshot.sensing_routes:null;
+    const currentRoute=currentRoutes?.find(route=>
+      route.receiver_id===(row.receiver_id||row.receiver)&&
+      route.measurement===type&&
+      normalizedGraphBssid(route.bssid)===normalizedGraphBssid(row.bssid));
     const csiRouteAvailable=(links||[]).some(link=>
       link.receiver===(row.receiver_id||row.receiver)&&
       link.measurement==='csi'&&graphLinkTypes(link,receiver).includes(type));
+    const esp32RssiRouteAvailable=type==='rssi'&&
+      receiver.type==='esp32_csi'&&(links||[]).some(link=>
+        link.receiver===(row.receiver_id||row.receiver)&&
+        graphLinkTypes(link,receiver).includes('rssi'));
     const expected=match&&match.measurement==='csi'
       ?receiverSourceGraphLinkId(match,type)
       :match?`${match.receiver}|${normalizedGraphBssid(row.bssid)}|${type}`:'';
     const exactCurrentPath=!!match&&linkId===expected;
-    const sourceContextChanged=!!linkId&&
-      (match?.measurement==='csi'
+    const sourceContextChanged=!!linkId&&(
+      match?.measurement==='csi'
         ?metadataFresh&&!exactCurrentPath
-        :!match&&csiRouteAvailable);
+        :esp32RssiRouteAvailable
+          ?!match
+          :!match&&csiRouteAvailable);
+    const routeMissing=type==='rssi'&&currentRoutes!==null&&!currentRoute&&
+      !(receiver.type==='esp32_csi'&&match);
+    const disabledBssid=type==='rssi'&&
+      (disabledByReceiver[row.receiver_id]||[]).some(item=>
+        normalizedGraphBssid(item)===normalizedGraphBssid(row.bssid));
+    const routeDisabled=type==='rssi'&&currentRoute&&(
+      currentRoute.enabled===false||
+      currentRoute.configured_enabled===false||
+      currentRoute.bssid_enabled===false||
+      currentRoute.measurement_enabled===false||
+      currentRoute.emitter_enabled===false||
+      currentRoute.status==='disabled');
     const pathEnabled=!(match&&match.configured_enabled===false)&&
-      !(type==='rssi'&&receiver.type==='linux_wifi'&&
-        (disabledByReceiver[row.receiver_id]||[]).some(item=>
-          normalizedGraphBssid(item)===normalizedGraphBssid(row.bssid)));
+      !disabledBssid&&!routeDisabled;
     const common={
-      configured:!!match,pathEnabled,
+      configured:!!match&&(!routeMissing||receiver.type==='esp32_csi'),
+      pathEnabled,
       receiverEnabled:match?.receiver_enabled!==false&&receiver.enabled!==false,
-      inactiveHistorical:sourceContextChanged,
+      inactiveHistorical:sourceContextChanged||routeMissing,
     };
     if(type==='rssi'&&row.metric==='motion_score'){
       addGraphPoint(ensureGraphSeries(map,row,'motion_score',aps,common),row);
@@ -2356,9 +2370,28 @@ function receiverRuntimeStatus(receiver,snapshot){
     kinds.includes('stale')||kinds.includes('cached')?'stale':'unknown';
   return {label:parts.join(' · '),kind};
 }
+function seriesHasObservedPoint(series){
+  if(!Array.isArray(series?.points))return false;
+  const range=graphRange();
+  return series.points.some(point=>{
+    const ts=optionalGraphNumber(point.ts);
+    if(ts===null||ts<range.start||ts>range.end)return false;
+    if(series.type==='rssi'&&series.metric==='raw_rssi_dbm'){
+      return optionalGraphNumber(
+        point.mean_rssi_dbm??point.rssi_dbm??(
+          point.metric==='raw_rssi_dbm'?point.value:null))!==null;
+    }
+    if(series.type==='rssi'&&series.metric==='rssi'){
+      return optionalGraphNumber(
+        point.value??point.mean_rssi_dbm??point.rssi_dbm)!==null;
+    }
+    return optionalGraphNumber(point.value)!==null;
+  });
+}
 function seriesEligibleForPanel(series){
-  return graphShowInactivePaths||
-    (series.pathEnabled!==false&&!series.inactiveHistorical);
+  return seriesHasObservedPoint(series)&&(
+    graphShowInactivePaths||
+    (series.pathEnabled!==false&&!series.inactiveHistorical));
 }
 function graphSeriesForReceiver(receiverId,type,kind='physical'){
   return graphSeries.filter(series=>series.receiverId===receiverId&&
@@ -2584,11 +2617,19 @@ function drawReceiverSignalChart(canvas){
           ?optionalGraphNumber(point.mean_rssi_dbm??point.rssi_dbm)!==null
           :optionalGraphNumber(point.value)!==null;
       }));
+    const hasObservedSeries=graphSeries.some(series=>
+      series.receiverId===canvas.dataset.receiverId&&
+      series.type===type&&
+      (kind==='score'?series.metric==='motion_score':
+        type==='csi'?series.metric==='motion_score':
+        series.metric==='rssi'||series.metric==='raw_rssi_dbm')&&
+      seriesHasObservedPoint(series));
     const message=type==='rssi'&&kind!=='score'&&
       graphMode==='deviation'&&hasRaw
       ?'RSSI deviation unavailable · no baseline for this sample'
-      :selected.length?'No measurements in this time range'
-        :'No enabled or selected measurement paths for this receiver';
+      :hasObservedSeries
+        ?'No enabled or selected measurement paths for this receiver'
+        :'No measurements in this time range';
     const lines=message==='No measurements in this time range'
       ?['No measurements','in this time range']
       :message==='No enabled or selected measurement paths for this receiver'

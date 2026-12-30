@@ -21,7 +21,7 @@ const graphRangeSource = between('function localDay(', 'function stableColor(');
 const graphDataSource = between(
   'function graphSeriesKey(', 'const GRAPH_EVENT_COLORS=');
 const technologyFilterSource = between(
-  'function seriesEligibleForPanel(', 'function graphValue(');
+  'function seriesHasObservedPoint(', 'function graphValue(');
 const chartSource = between(
   'function drawReceiverSignalChart(', 'function drawReceiverSignalCharts(');
 const globalScoreChartSource = between(
@@ -241,6 +241,7 @@ test('global Hybrid score chart uses the shared range and preserves gap segments
 
 test('history preserves independent radio-link identities under receiver grouping', () => {
   const context = makeGraphContext();
+  const start = context.graphRange().start;
   const receivers = [{
     id: 'esp-room', name: 'ESP32 CSI receiver', location: 'Test room B',
     type: 'esp32_csi', enabled: true, sensing_mode: 'rssi',
@@ -255,10 +256,10 @@ test('history preserves independent radio-link identities under receiver groupin
     {name: 'Former AP', location: 'Hall', bssids: [bssidOld]},
   ];
   const rows = [
-    rssiHistoryRow('esp-room', null, 'unknown-context', 5, -74),
-    rssiHistoryRow('esp-room', bssidA, 'ctx-a', 10, -60),
-    rssiHistoryRow('esp-room', bssidB, 'ctx-b', 20, -64),
-    rssiHistoryRow('esp-room', bssidOld, 'old-context', 30, -71),
+    rssiHistoryRow('esp-room', null, 'unknown-context', start + 5, -74),
+    rssiHistoryRow('esp-room', bssidA, 'ctx-a', start + 10, -60),
+    rssiHistoryRow('esp-room', bssidB, 'ctx-b', start + 20, -64),
+    rssiHistoryRow('esp-room', bssidOld, 'old-context', start + 30, -71),
   ];
   const series = context.buildGraphSeries(rows, links, accessPoints, receivers);
   const scores = series.filter(item => item.metric === 'motion_score');
@@ -268,11 +269,11 @@ test('history preserves independent radio-link identities under receiver groupin
   const unknown = scores.find(item => !item.bssid);
   assert.ok(a && b && old && unknown);
   assert.notEqual(a.key, b.key);
-  assert.equal(a.points[0].ts, 10);
-  assert.equal(b.points[0].ts, 20);
+  assert.equal(a.points[0].ts, start + 10);
+  assert.equal(b.points[0].ts, start + 20);
   assert.equal(a.receiverId, b.receiverId);
   assert.equal(unknown.attributionLevel, 'receiver');
-  assert.equal(unknown.points[0].ts, 5);
+  assert.equal(unknown.points[0].ts, start + 5);
   assert.equal(unknown.inactiveHistorical, true);
   assert.equal(old.inactiveHistorical, true);
   assert.equal(context.seriesEligibleForPanel(old), false);
@@ -283,6 +284,186 @@ test('history preserves independent radio-link identities under receiver groupin
   assert.equal(models.length, 1);
   assert.equal(models[0].receiver.id, 'esp-room');
   assert.equal(models[0].series.filter(item => item.metric === 'motion_score').length, 4);
+});
+
+test('RSSI graph contains observed routes only while path status keeps no-sample routes', () => {
+  const context = makeGraphContext();
+  const start = context.graphRange().start;
+  const receiver = {
+    id: 'linux-room', name: 'Linux Wi-Fi receiver', type: 'linux_wifi',
+    enabled: true, sensing_mode: 'rssi',
+  };
+  const links = [bssidA, bssidB, bssidOld].map(bssid => ({
+    id: `${receiver.id}-${bssid}`,
+    receiver: receiver.id,
+    measurement: 'rssi',
+    configured_enabled: true,
+    receiver_enabled: true,
+  }));
+  const route = (bssid, status) => ({
+    link_id: `${receiver.id}-${bssid}`,
+    receiver_id: receiver.id,
+    receiver_name: receiver.name,
+    measurement: 'rssi',
+    bssid,
+    access_point_name: `AP ${bssid}`,
+    enabled: true,
+    status,
+    sample_age: status === 'fresh' ? 0.1 : null,
+  });
+  const snapshot = {
+    sensing_routes: [
+      route(bssidA, 'fresh'),
+      route(bssidB, 'no_sample'),
+      route(bssidOld, 'no_sample'),
+    ],
+  };
+  const row = {
+    link_id: `${receiver.id}|${bssidA}|rssi`,
+    receiver_id: receiver.id,
+    receiver_name: receiver.name,
+    signal_type: 'rssi',
+    metric: 'rssi',
+    value: -60,
+    ts: start + 10,
+    bssid: bssidA,
+    attribution_level: 'transmitter',
+  };
+  const series = context.buildGraphSeries(
+    [row], links, [], [receiver], snapshot);
+  const observed = series.filter(item => item.type === 'rssi' &&
+    context.seriesEligibleForPanel(item));
+  assert.equal(observed.length, 1);
+  assert.deepEqual(Array.from(new Set(observed.map(item => item.bssid))),
+    [bssidA]);
+  assert.equal(observed[0].points.length, 1);
+  assert.equal(observed[0].points[0].value, -60);
+  assert.equal(observed[0].points.some(point => point.value === 0), false);
+  assert.equal(context.seriesEligibleForPanel(observed[0]), true);
+
+  const noneObserved = context.buildGraphSeries(
+    [], links, [], [receiver], snapshot);
+  assert.deepEqual(Array.from(noneObserved), []);
+
+  vm.runInContext(receiverPathEntriesSource, context);
+  const record = {
+    id: receiver.id,
+    model: {receiver, links, series},
+  };
+  const entries = context.receiverPathEntries(record, snapshot);
+  assert.equal(entries.length, 3);
+  assert.equal(entries.filter(item => item.status === 'not-seen').length, 2);
+  assert.ok(entries.filter(item => item.status === 'not-seen').every(
+    item => item.detail.includes('No sample observed')));
+});
+
+test('empty configured ESP32 RSSI routes do not become zero or legend series', () => {
+  const context = makeGraphContext();
+  const receiver = {
+    id: 'esp-empty', name: 'ESP32 receiver', type: 'esp32_csi',
+    enabled: true, sensing_mode: 'rssi',
+  };
+  const links = [
+    espLink(receiver.id, bssidA, 'ctx-a', 'AP A'),
+    espLink(receiver.id, bssidB, 'ctx-b', 'AP B'),
+  ];
+  const series = context.buildGraphSeries([], links, [], [receiver]);
+  assert.ok(series.length > 0, 'configuration may seed internal graph entries');
+  assert.ok(series.every(item => item.points.length === 0));
+  assert.ok(series.every(item => !context.seriesEligibleForPanel(item)));
+  assert.ok(series.every(item => !item.points.some(point =>
+    point.value === 0 || point.rssi_dbm === 0)));
+});
+
+test('series eligibility requires a selected-range measurement and keeps real zero scores', () => {
+  const context = makeGraphContext();
+  const range = context.graphRange();
+  const series = {
+    type: 'rssi', metric: 'motion_score', pathEnabled: true,
+    inactiveHistorical: false,
+    points: [{ts: range.start - 1, value: 0.4}],
+  };
+  assert.equal(context.seriesEligibleForPanel(series), false);
+  series.points.push({ts: range.start + 1, value: 0});
+  assert.equal(context.seriesEligibleForPanel(series), true);
+});
+
+test('disabled RSSI history is hidden until historical paths are enabled', () => {
+  const context = makeGraphContext();
+  const start = context.graphRange().start;
+  const receiver = {
+    id: 'linux-disabled', name: 'Disabled RSSI route',
+    type: 'linux_wifi', enabled: true, sensing_mode: 'rssi',
+  };
+  const link = {
+    receiver: receiver.id, measurement: 'rssi',
+    configured_enabled: false, receiver_enabled: true,
+  };
+  const row = {
+    link_id: `${receiver.id}|${bssidA}|rssi`,
+    receiver_id: receiver.id, receiver_name: receiver.name,
+    signal_type: 'rssi', metric: 'rssi', value: -67,
+    ts: start + 12, bssid: bssidA,
+  };
+  const series = context.buildGraphSeries([row], [link], [], [receiver], {
+    sensing_routes: [{
+      receiver_id: receiver.id, measurement: 'rssi', bssid: bssidA,
+      enabled: false, status: 'disabled',
+    }],
+  });
+  const physical = series.find(item => item.metric === 'rssi');
+  assert.ok(physical);
+  assert.equal(physical.points.length, 1);
+  assert.equal(physical.pathEnabled, false);
+  assert.equal(context.seriesEligibleForPanel(physical), false);
+  context.graphShowInactivePaths = true;
+  assert.equal(context.seriesEligibleForPanel(physical), true);
+});
+
+test('ESP32 RSSI history matches only its current effective source and context', () => {
+  const context = makeGraphContext();
+  const start = context.graphRange().start;
+  const receiver = {
+    id: 'esp-context', name: 'ESP32 context receiver',
+    type: 'esp32_csi', enabled: true, sensing_mode: 'rssi',
+  };
+  const currentLink = espLink(receiver.id, bssidA, 'current-context', 'AP A');
+  currentLink.connected_bssid = bssidOld;
+  currentLink.persisted_filter_mac = bssidOld;
+  const rows = [
+    rssiHistoryRow(receiver.id, bssidA, 'current-context', start + 10, -61),
+    rssiHistoryRow(receiver.id, bssidA, 'old-context', start + 20, -65),
+    rssiHistoryRow(receiver.id, bssidOld, 'former-source', start + 30, -72),
+    rssiHistoryRow(receiver.id, null, 'unknown-context', start + 40, -77),
+  ];
+  const series = context.buildGraphSeries(
+    rows, [currentLink], [], [receiver]);
+  const scoreSeries = series.filter(item => item.metric === 'motion_score');
+  const current = scoreSeries.find(item =>
+    item.linkId === `${receiver.id}|${bssidA}|rssi|current-context`);
+  const oldContext = scoreSeries.find(item =>
+    item.linkId === `${receiver.id}|${bssidA}|rssi|old-context`);
+  const formerSource = scoreSeries.find(item => item.bssid === bssidOld);
+  const unknown = scoreSeries.find(item => !item.bssid);
+  assert.ok(current && oldContext && formerSource && unknown);
+  assert.equal(current.inactiveHistorical, false);
+  assert.equal(current.configured, true);
+  assert.equal(oldContext.inactiveHistorical, true);
+  assert.equal(formerSource.inactiveHistorical, true);
+  assert.equal(unknown.inactiveHistorical, true);
+  assert.equal(unknown.attributionLevel, 'receiver');
+  assert.equal(unknown.apName, 'Receiver-level · emitter unknown');
+  assert.equal(current.points[0].bssid, bssidA);
+  assert.equal(formerSource.points[0].bssid, bssidOld);
+  assert.equal(unknown.points[0].bssid, null);
+  assert.equal(context.seriesEligibleForPanel(current), true);
+  assert.equal(context.seriesEligibleForPanel(oldContext), false);
+  assert.equal(context.seriesEligibleForPanel(formerSource), false);
+  assert.equal(context.seriesEligibleForPanel(unknown), false);
+  context.graphShowInactivePaths = true;
+  assert.equal(context.seriesEligibleForPanel(oldContext), true);
+  assert.equal(context.seriesEligibleForPanel(formerSource), true);
+  assert.equal(context.seriesEligibleForPanel(unknown), true);
 });
 
 test('raw-only RSSI history joins its one physical link series', () => {
@@ -1131,13 +1312,14 @@ test('technology filters keep RSSI physical and score graphs consistent', () => 
     graphSignalFilter: 'rssi',
   });
   vm.runInContext(technologyFilterSource, context);
+  const ts = context.graphRange().start + 1;
   const rssiScore = {
     type: 'rssi', metric: 'motion_score', pathEnabled: true,
-    inactiveHistorical: false,
+    inactiveHistorical: false, points: [{ts, value: 0}],
   };
   const csiScore = {
     type: 'csi', metric: 'motion_score', pathEnabled: true,
-    inactiveHistorical: false,
+    inactiveHistorical: false, points: [{ts, value: 0.2}],
   };
   assert.equal(context.graphTechnologyVisible('rssi'), true);
   assert.equal(context.graphTechnologyVisible('csi'), false);
