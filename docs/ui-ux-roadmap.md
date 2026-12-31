@@ -28,9 +28,9 @@ requirements.
 | 2b.2a | Dynamic receiver identity and routing | Complete — incorporated into Phase 2B |
 | 2b.2b | Receiver capability and policy controls | Deferred — separate work, not required for Phase 2B completion |
 | 2b.2c | Fusion, fallback, and confirmation | Deferred — separate work, not required for Phase 2B completion |
-| 3 | Radar and independent receiver/emitter status | Phases 3.1 and 3.2.1–3.2.3 accepted; Phase 3.2.4 published, not deployed; Phase 3.2.5 user-accepted, publication pending and not deployed; Phases 3.2.6–3.4 not started |
+| 3 | Radar and independent receiver/emitter status | Phases 3.1 and 3.2.1–3.2.3 accepted; Phase 3.2.4 published, not deployed; Phase 3.2.5 user-accepted and published via PR #11, not deployed; Phases 3.2.6–3.4 not started |
 | 3.1 | Unified receiver, emitter and radio-link status | Complete — accepted after user manual validation and deployment evidence |
-| 3.2 | Receiver and emitter page reorganization | Phases 3.2.1–3.2.3 accepted; Phase 3.2.4 published, not deployed; Phase 3.2.5 user-accepted, publication pending and not deployed; Phase 3.2.6 not started |
+| 3.2 | Receiver and emitter page reorganization | Phases 3.2.1–3.2.3 accepted; Phase 3.2.4 published, not deployed; Phase 3.2.5 user-accepted and published via PR #11, not deployed; Phase 3.2.6 not started |
 | 3.3 | Multi-receiver radar | Roadmap only; not started |
 | 3.4 | Integrated multi-receiver validation | Roadmap only; not started |
 | 4 | Overview and motion cool-off presentation | Not started |
@@ -1687,8 +1687,8 @@ implemented, deployed, visually accepted, and closed on 2026-12-30. Phase 3.2.2
 verified, and user-accepted on 2026-12-30. Phase 3.2.3 is implemented locally
 and was accepted by the user on 2026-12-30 after automated and isolated browser
 checks. It is not deployed. Phase 3.2.4 is published and not deployed. Phase
-3.2.5 was reviewed and user-accepted on 2026-12-31; publication is pending and
-it is not deployed. Phase 3.2.6 remains unstarted and requires separate
+3.2.5 was reviewed and user-accepted on 2026-12-31, then published via merged
+PR #11; it is not deployed. Phase 3.2.6 remains unstarted and requires separate
 approval. See the
 [accepted design and validation record](phase-3.2-receivers-emitters-design.md).
 
@@ -1804,8 +1804,8 @@ canonical merge record. This publication does not authorize deployment.
 #### Phase 3.2.4 — Radio-link matrix and responsive list
 
 **Status:** Published via merged [PR #9](https://github.com/itdove/raven-scope/pull/9);
-it is not deployed. Phase 3.2.5 was reviewed and user-accepted on 2026-12-31;
-publication is pending and it is not deployed.
+it is not deployed. Phase 3.2.5 was reviewed and user-accepted on 2026-12-31,
+then published via merged PR #11; it is not deployed.
 
 **Implemented scope:** Radio links show a receiver-by-emitter matrix on wide
 screens and a grouped receiver/AP list on tablet and mobile, with a responsive
@@ -1888,10 +1888,11 @@ Publication does not authorize deployment.
 
 **Status:** Implemented and isolated-validated locally on
 `phase-3.2.5-control-migration`; reviewed and user-accepted on 2026-12-31.
-Publication is pending. It is not deployed. Phase 3.2.6 has not started.
+Published via merged PR #11; it is not deployed. Phase 3.2.6 has not started.
 
-**Publication PR:** [#11](https://github.com/itdove/raven-scope/pull/11)
-targets `itdove/raven-scope:main`. Publication does not authorize deployment.
+**Publication record:** [PR #11](https://github.com/itdove/raven-scope/pull/11)
+merged as `934a174a6a10ea081a2649d1725cb198204b0d8e` into
+`itdove/raven-scope:main`. Publication does not authorize deployment.
 
 **Control ownership:** Receiver administration, RSSI/CSI measurement
 preferences, and CSI algorithm selection remain editable in Receivers. The
@@ -1940,6 +1941,7 @@ and separator breaks, readable receiver-level technology width, 390px ESP32
 relationships, Linux multi-link presentation, long status rows, and overflow.
 One timing-sensitive Python UDP integration test failed once during a full run,
 then passed independently and in the subsequent full-suite run.
+GitHub reported no CI checks for PR #11.
 
 An isolated headless Firefox fixture used the production Radio links CSS and
 matrix sizing/BSSID formatting helpers with 10 synthetic receivers and four
