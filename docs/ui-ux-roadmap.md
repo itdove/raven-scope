@@ -28,9 +28,9 @@ requirements.
 | 2b.2a | Dynamic receiver identity and routing | Complete — incorporated into Phase 2B |
 | 2b.2b | Receiver capability and policy controls | Deferred — separate work, not required for Phase 2B completion |
 | 2b.2c | Fusion, fallback, and confirmation | Deferred — separate work, not required for Phase 2B completion |
-| 3 | Radar and independent receiver/emitter status | Phases 3.1 and 3.2.1–3.2.3 accepted; Phases 3.2.4–3.4 not started |
+| 3 | Radar and independent receiver/emitter status | Phases 3.1 and 3.2.1–3.2.3 accepted; Phase 3.2.4 implemented locally, pending review; Phases 3.2.5–3.4 not started |
 | 3.1 | Unified receiver, emitter and radio-link status | Complete — accepted after user manual validation and deployment evidence |
-| 3.2 | Receiver and emitter page reorganization | Phases 3.2.1–3.2.3 accepted; Phases 3.2.4–3.2.6 not started |
+| 3.2 | Receiver and emitter page reorganization | Phases 3.2.1–3.2.3 accepted; Phase 3.2.4 implemented locally, pending review; Phases 3.2.5–3.2.6 not started |
 | 3.3 | Multi-receiver radar | Roadmap only; not started |
 | 3.4 | Integrated multi-receiver validation | Roadmap only; not started |
 | 4 | Overview and motion cool-off presentation | Not started |
@@ -1686,8 +1686,9 @@ implemented, deployed, visually accepted, and closed on 2026-12-30. Phase 3.2.2
 (navigation and common receiver cards) was implemented, controlled-local
 verified, and user-accepted on 2026-12-30. Phase 3.2.3 is implemented locally
 and was accepted by the user on 2026-12-30 after automated and isolated browser
-checks. It is not deployed. Phases 3.2.4–3.2.6 remain unstarted and require
-separate approval. See the
+checks. It is not deployed. Phase 3.2.4 is implemented locally and is pending
+user review; it is not accepted or deployed. Phases 3.2.5–3.2.6 remain unstarted
+and require separate approval. See the
 [accepted design and validation record](phase-3.2-receivers-emitters-design.md).
 
 #### Phase 3.2.1 — Independent receiver and AP administration
@@ -1788,15 +1789,68 @@ emitter-card content; the existing Settings `.tab-nav` can scroll horizontally
 at 390px. That whole-page navigation behavior is a separate, non-blocking
 follow-up and was not changed in Phase 3.2.3.
 
-**Scope boundary:** Phase 3.2.4's radio-links matrix was not started. The
-receiver-level CSI-gap and per-BSSID RSSI-provenance investigations remain
-separate follow-ups and were not investigated in this phase. Deployment remains
-pending.
+**Scope boundary:** The Phase 3.2.3 acceptance and validation above did not cover
+the Radio links matrix; its separate local implementation and review gate are
+recorded below. The receiver-level CSI-gap and per-BSSID RSSI-provenance
+investigations remain separate follow-ups and were not investigated in Phase
+3.2.3. Deployment remains pending.
 
 **Publication record:** The sanitized snapshot is in
 [PR #8](https://github.com/itdove/raven-scope/pull/8), targeting
 `itdove/raven-scope:main`. GitHub's PR state and resulting merge commit are the
 canonical merge record. This publication does not authorize deployment.
+
+#### Phase 3.2.4 — Radio-link matrix and responsive list
+
+**Status:** Implemented locally on `phase-3.2.4-radio-link-matrix`; pending
+user review. It is not accepted, deployed, pushed, or published. Stop here for
+review; do not start Phase 3.2.5.
+
+**Implemented scope:** Radio links now show a receiver-by-emitter matrix on
+wide screens and a grouped receiver/AP list on tablet and mobile, with a
+responsive fallback when AP columns do not fit. AP columns group BSSID-level
+RSSI route disclosures. Missing routes are explicitly unconfigured; unassigned
+RSSI routes and measurements remain outside AP columns. CSI stays in a
+receiver-level technology row and is never assigned to a BSSID. Route
+configuration, receiver/emitter administration, sensing-link/measurement/BSSID
+preferences, effective route enablement, measurement freshness, eligibility,
+contribution, communication, calibration, and source context remain distinct.
+Receiver/emitter selection and filters are presentation-only. Existing link
+and BSSID controls remain canonical and are reached through links, not
+duplicated in the matrix. Selection and open disclosures survive telemetry
+refresh while route identity is stable.
+
+**Validation:** `node --test tests/*.js` (114 passed), Python unittest suite
+(276 passed), `python -m compileall -q ravenscope tests`, and
+`git diff --check` passed. An isolated Firefox fixture used 10 simulated
+receivers, 3 emitters, 6 configured BSSIDs, unassigned RSSI, and receiver-level
+CSI at 320, 375, 390, 768, 1024, 1280, and 1440 px. The first five widths
+rendered the grouped list; both desktop widths rendered the matrix. Firefox
+reported no page or visible radio-link element overflow, no fixture errors,
+correct CSI separation, and zero configuration-write attempts.
+
+Screenshots and the isolated fixture script are local evidence under
+`/tmp/opencode/phase324-firefox/`: `radio-links-320.png`,
+`radio-links-375.png`, `radio-links-390.png`, `radio-links-768.png`,
+`radio-links-1024.png`, `radio-links-1280.png`, `radio-links-1440.png`, and
+`validate.py`. They are not committed or published.
+
+**Limitations:** This is a synthetic, read-only browser fixture, not a live
+hardware, device, topology, or settings validation. Manual review and
+acceptance remain outstanding. The pre-existing Settings `.tab-nav`
+horizontal-scroll behavior at 390 px remains a separate follow-up and was not
+changed here.
+
+**Manual review checklist (not yet run):**
+
+| Where | Action | Expected | Failure |
+|---|---|---|---|
+| Settings → Receivers & Emitters → Radio links at 1280/1440 px | Inspect the matrix; select one receiver and one emitter; expand two BSSID routes. | Receiver rows, AP columns, BSSID names, and full addresses remain readable; selection is visible and disclosures toggle independently. | A route is missing, a BSSID is clipped, CSI appears in an AP cell, or selection changes configuration. |
+| Same view at 1024/768/390/375/320 px | Inspect the grouped list and navigate every receiver/AP/BSSID. | No page or content horizontal overflow; names and BSSIDs wrap; every route remains reachable by keyboard and touch. | Horizontal scrolling is required to inspect status or a route/control is inaccessible. |
+| Any open route detail, then allow a telemetry refresh | Keep multiple route disclosures open and the selected relationship active. | The same route details remain open/selected and updated telemetry changes only its facts. | Refresh closes or moves an unchanged route disclosure or selection. |
+| Route state filter | Filter for unconfigured, administratively disabled, source-gated, preference-disabled, fresh, no-sample, stale, eligible, and contributing. | Only matching presentation rows are shown; configuration and telemetry are not modified. | The filter changes a setting or conflates administration, source gating, freshness, eligibility, and contribution. |
+| Receiver-level CSI row and Unassigned RSSI observations | Inspect fresh/stale CSI and an RSSI observation without a configured AP route. | CSI remains receiver-level with source context only; unassigned RSSI is shown separately without inferred AP attribution. | CSI is placed in an AP/BSSID cell or an unknown RSSI observation is silently joined to an AP. |
+| Canonical sensing-link and receiver BSSID preference links | Open each preference from route details. | The existing canonical control is opened; no duplicate editable switch appears in the matrix/list. | A duplicate control is created or another setting changes. |
 
 ### Phase 3.3 — Multi-receiver radar
 

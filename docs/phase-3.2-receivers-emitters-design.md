@@ -10,8 +10,9 @@ Phase 3.2.3 (emitter cards and BSSID details) was user-accepted on 2026-12-30
 after automated and isolated Firefox checks. It is not deployed. The accepted
 scope has no emitter-card content overflow at 390px; the existing Settings
 `.tab-nav` may scroll horizontally and is a separate follow-up, not a blocker
-or a change in this phase. Phases 3.2.4–3.2.6 and Phases 3.3–3.4 have not
-started. See the acceptance and validation record in
+or a change in this phase. Phase 3.2.4 is implemented locally and is pending
+user review; it is not accepted or deployed. Phases 3.2.5–3.2.6 and Phases
+3.3–3.4 have not started. See the acceptance and validation record in
 [`ui-ux-roadmap.md`](ui-ux-roadmap.md).
 
 **Scope:** Reorganize information inside **Settings → Receivers & Emitters**
@@ -745,16 +746,52 @@ one-fresh-of-three route pattern and receiver-level CSI separation.
 Configuration writes were mocked; no live settings were changed. The user
 accepted the emitter-card scope
 on 2026-12-30; this phase is not deployed. The existing `.tab-nav` horizontal
-scroll at 390px is recorded as a separate follow-up. Stop before 3.2.4.
+scroll at 390px is recorded as a separate follow-up. The Phase 3.2.4 local
+implementation and review gate are recorded next.
 
 ### 3.2.4 — Radio-link matrix and responsive list
 
-Build the desktop receiver/AP relationship matrix and equivalent tablet/mobile
-grouped list. Distinguish unconfigured, preference-disabled, administratively
-suspended, no-sample, fresh, stale, cached, and unavailable states. Test at
-least 10 simulated receivers plus additional AP/BSSID columns at the specified
-viewports; no ordinary mobile configuration/status path may require horizontal
-scrolling. Stop for review before 3.2.5.
+**Status:** Implemented locally on `phase-3.2.4-radio-link-matrix`; pending user
+review. It is not accepted, deployed, pushed, or published. Stop for review
+before Phase 3.2.5.
+
+The Radio links view now uses a desktop receiver/AP relationship matrix and a
+grouped receiver/AP list at smaller widths or when AP columns do not fit.
+Receiver and emitter selection, technology/state filters, BSSID details, and
+unassigned RSSI observations are presentation-only. Configured-link,
+administrative, preference/effective route, freshness, eligibility, contribution,
+communication, calibration, and source facts remain separate. CSI is shown
+outside AP columns as receiver-level data; an AP/source context is not per-frame
+CSI attribution. Existing sensing-link and receiver/BSSID controls remain the
+canonical editable controls and are reached from route inspection rather than
+duplicated.
+
+The structure retains receiver/emitter selection and open native disclosures
+across telemetry refresh while route identity is stable. Observations with no
+configured RSSI route remain in a separate unassigned section instead of being
+joined to an AP by proximity or source context. The matrix falls back to the
+grouped list when AP columns do not fit; there is no matrix horizontal scroller.
+
+**Validation:** `node --test tests/*.js` passed (114 tests); the Python unittest
+suite passed (276 tests); `python -m compileall -q ravenscope tests` and
+`git diff --check` passed. Isolated headless Firefox checks used 10 simulated
+receivers, 3 emitters, 6 configured BSSIDs, unassigned RSSI observations, and
+receiver-level CSI at 320, 375, 390, 768, 1024, 1280, and 1440 px. The grouped
+list appeared at the first five widths and the matrix at both desktop widths.
+The fixture reported no page or visible Radio links content overflow, no
+JavaScript fixture errors, correct CSI separation, and no configuration-write
+attempts.
+
+Screenshots and the fixture script are in the local, uncommitted evidence folder
+`/tmp/opencode/phase324-firefox/`: `radio-links-320.png`,
+`radio-links-375.png`, `radio-links-390.png`, `radio-links-768.png`,
+`radio-links-1024.png`, `radio-links-1280.png`, `radio-links-1440.png`, and
+`validate.py`.
+
+**Limitations:** This was synthetic isolated-fixture validation only; no
+hardware, live topology, or live settings were changed. User review and manual
+acceptance are still required. The existing `.tab-nav` horizontal scroll at
+390px remains separate and unchanged.
 
 ### 3.2.5 — Control migration and redundancy removal
 
@@ -892,6 +929,22 @@ Do not change production settings, topology, calibration, or history.
 | **Settings → Receivers & Emitters → Emitters → AP with multiple BSSIDs** | Tap one BSSID summary, tap a second summary, then allow a telemetry refresh. | Each summary has an obvious expand/collapse cue; each disclosure toggles independently; open state and focus survive refresh. Band/channel and available frequency remain visible while collapsed. | No visible disclosure cue, all details are permanently expanded, one click opens multiple BSSIDs, or refresh closes an open disclosure/loses focus. |
 | **Same AP card → one BSSID with three deterministic receiver routes** | Use fixture A: one sampled/fresh route and two no-sample routes. Expand the BSSID; then refresh with fixture B: two sampled/fresh routes and one no-sample route. | Fixture A shows **3 configured · 3 permitted · 3 enabled · 1 observed · 1 fresh · 2 no sample** and **Fresh on 1 of 3 enabled routes**. Fixture B shows **3 configured · 3 permitted · 3 enabled · 2 observed · 2 fresh · 1 no sample** and **Fresh on 2 of 3 enabled routes**. Per-route eligibility, contribution, communication, gate, and source facts remain separate. | Any count disagrees with the listed receiver routes, no-sample appears observed/fresh, or an aggregate obscures a receiver's status. |
 | **Detection → Hybrid, then Settings → Receivers & Emitters → Emitters** | Load a read-only snapshot with one fresh Linux Wi-Fi RSSI sample, ESP32 RSSI routes with no sample for the displayed BSSID, and separate receiver-level CSI rows. | The Linux Wi-Fi route is fresh only for its actual fresh sample; ESP32 routes remain no-sample for that BSSID. Hybrid does not promote missing measurements. CSI stays receiver-level and is not assigned to the BSSID by source filter/channel context. | Hybrid alone makes a route fresh, an API-fresh sample is shown as no-sample, or receiver-level CSI is presented as per-BSSID data. |
+
+## 9.3. Phase 3.2.4 action-based manual review
+
+**Status:** Not yet run. Review only the isolated UI; do not change live
+topology, receiver/emitter administration, route preferences, calibration, or
+history.
+
+| Where | Action | Expected | Failure |
+|---|---|---|---|
+| **Settings → Receivers & Emitters → Radio links at 1280/1440px** | Inspect the matrix; select a receiver and emitter; expand two BSSID rows. | The receiver/AP relationship is clear; BSSID names and full addresses remain readable; selection is visible and disclosures toggle independently. | A BSSID is clipped, CSI appears under an AP, or selection changes configuration. |
+| **Radio links at 1024/768/390/375/320px** | Inspect the grouped receiver/AP list; scroll vertically through every receiver and BSSID. | No page/content horizontal overflow; names and full BSSIDs wrap and remain accessible by keyboard/touch. | Horizontal scrolling is required to inspect a route or a name/control is clipped or inaccessible. |
+| **Route disclosure and telemetry refresh** | Open multiple route details, select a relationship, then let a fixture telemetry refresh update status. | Unchanged route disclosures and selection remain in place while their live facts update. | Refresh closes or moves a stable route disclosure or loses the selected relationship. |
+| **Route state and technology filters** | Filter for unconfigured, administratively disabled, source-gated, preference-disabled, enabled, fresh, no-sample, stale, eligible, contributing, RSSI, and CSI. | Only presentation changes; administration, source gating, route configuration, freshness, eligibility, contribution, and CSI scope remain distinct. | A filter writes configuration or conflates independent states. |
+| **Unassigned RSSI observation** | Provide a BSSID observation with no configured AP route and inspect the separate section. | It is identified as unassigned and never joined to a neighboring AP. | The observation is hidden or attributed to an AP without a configured route. |
+| **Receiver-level CSI** | Inspect a CSI route with source context matching an AP/BSSID. | CSI remains in the receiver-level technology row; source context is not called per-frame identity and no BSSID route is created. | CSI is attributed to a BSSID or shown in an AP matrix cell. |
+| **Canonical sensing-link/BSSID preference navigation** | Open the existing link or receiver-specific BSSID preference from route details. | The canonical control is reached; there is no duplicate editable toggle in Radio links. | A duplicate control appears or another setting is modified. |
 
 ## 10. Approved decisions and implementation gate
 
