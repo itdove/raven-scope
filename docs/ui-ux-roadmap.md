@@ -1890,6 +1890,9 @@ Publication does not authorize deployment.
 `phase-3.2.5-control-migration`; reviewed and user-accepted on 2026-12-31.
 Publication is pending. It is not deployed. Phase 3.2.6 has not started.
 
+**Publication PR:** [#11](https://github.com/itdove/raven-scope/pull/11)
+targets `itdove/raven-scope:main`. Publication does not authorize deployment.
+
 **Control ownership:** Receiver administration, RSSI/CSI measurement
 preferences, and CSI algorithm selection remain editable in Receivers. The
 single receiver-specific BSSID preference per receiver/BSSID and sensing-link
