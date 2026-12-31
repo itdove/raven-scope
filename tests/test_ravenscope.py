@@ -6979,7 +6979,9 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn('id="control-password-eye"', html)
                 self.assertIn("Incorrect password. Please try again.", html)
                 self.assertIn("Configured emitters", html)
-                self.assertIn("Open receiver BSSID control", html)
+                self.assertIn("Edit BSSID preference", html)
+                self.assertIn("Receiver-specific BSSID preferences", html)
+                self.assertNotIn("Open receiver BSSID control", html)
                 self.assertIn(
                     "Receiver-level ESP32 measurements · separate from emitter routes",
                     html)
@@ -7040,7 +7042,9 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertNotIn(
                     "if(snapshot.sensing_mode!=='csi')return snapshot.links||[];",
                     html)
-                self.assertIn("technologies=monitoringTechnologies(d)", html)
+                self.assertIn(
+                    "showAll?['rssi','csi']:monitoringTechnologies(d)",
+                    html)
                 self.assertIn("(rssi+95)/55", html)
                 self.assertIn("Operating channel:", html)
                 self.assertIn("Show all technologies (troubleshooting)", html)
@@ -7096,9 +7100,12 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("`${name} receiver-level CSI motion score`", html)
                 self.assertIn("'CSI quality'", html)
                 self.assertIn("function csiOnChannelCandidates", html)
-                self.assertIn("Candidate only: channel matching", html)
                 self.assertIn(
-                    "CSI stays receiver-level and is not assigned", html)
+                    "Candidate only; this does not identify a CSI-frame emitter.",
+                    html)
+                self.assertIn(
+                    "receiver-level and is not assigned to an AP by source context or",
+                    html)
                 self.assertIn("showAlarmSettings", html)
                 self.assertIn(
                     ">Alarms &amp; Integrations</button>", html)
@@ -7155,8 +7162,9 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn('id="technology-comparison"', html)
                 self.assertIn('id="simulate-failure"', html)
                 self.assertIn('id="sensor-cards"', html)
-                self.assertIn('id="advanced-sensor-config"', html)
-                self.assertIn("Receiver technical configuration", html)
+                self.assertNotIn('id="advanced-sensor-config"', html)
+                self.assertNotIn("Receiver technical configuration", html)
+                self.assertIn("Technical details", html)
                 self.assertIn("Configured receivers", html)
                 self.assertIn(
                     'data-settings-tab="receivers">Receivers &amp; Emitters</button>',
@@ -7166,12 +7174,12 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("access_point_id:accessPointId", html)
                 self.assertIn("sensingLinkPending.has(link.id)", html)
                 self.assertIn("configured_transmitter_count", html)
-                self.assertIn("sensor-calibration-paths", html)
+                self.assertNotIn("sensor-calibration-paths", html)
+                self.assertIn('id="calibration-show-all-technologies"', html)
                 self.assertIn(".sensor-card-grid{display:grid;", html)
                 self.assertIn("minmax(min(100%,360px),1fr)", html)
-                self.assertIn(
-                    ".sensor-advanced-content{grid-template-columns:1fr}",
-                    html)
+                self.assertIn(".sensor-card-route-nav", html)
+                self.assertIn('id="radio-link-bssid-preference-list"', html)
                 self.assertIn("async function saveReceiverMeasurement", html)
                 self.assertIn("sensor-measurement-panel", html)
                 self.assertIn("saveBssidEnabled", html)
@@ -7187,7 +7195,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("Motion energy:", html)
                 self.assertIn("Capabilities and integrations", html)
                 self.assertIn("Configured sensing links", html)
-                self.assertIn("does not identify a CSI-frame source", html)
+                self.assertIn("does not identify a CSI-frame emitter", html)
                 self.assertIn("7-day average · by hour", html)
                 self.assertLess(html.index('id="tab-button-overview"'),
                                 html.index('id="tab-button-signals"'))

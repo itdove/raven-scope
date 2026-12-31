@@ -158,8 +158,8 @@ test('existing components remain in their mapped navigation panels', () => {
       'motion-threshold-save-status', 'motion-threshold-reset',
     ],
     receivers: [
-      'sensor-cards', 'advanced-sensor-config', 'receiver-list',
-      'radio-method-list', 'links',
+      'receiver-view-nav', 'sensor-cards', 'radio-link-preferences',
+      'radio-method-list', 'radio-link-bssid-preference-list', 'links',
     ],
     calibration: ['recalibrate-button', 'calibration-pair-list'],
     alarms: ['alarm-settings-save-status', 'motion-confirmation-seconds'],
@@ -177,6 +177,8 @@ test('existing components remain in their mapped navigation panels', () => {
   assert.match(html, /id="arm-toggle"/);
   assert.doesNotMatch(html, /id="sensing-mode-save"|id="motion-threshold-save"|id="alarm-settings-save"/);
   assert.doesNotMatch(panelRanges.overview, /id="live-sensing-mode"/);
+  assert.doesNotMatch(panelRanges.receivers,
+    /id="advanced-sensor-config"|id="receiver-list"/);
   assert.match(panelRanges.history, /Activity history/);
   assert.match(scripts, /7-day average motion energy/);
 });

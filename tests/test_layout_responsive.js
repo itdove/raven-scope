@@ -67,20 +67,56 @@ test('emitter cards and BSSID summaries shrink and wrap at mobile widths', () =>
   assert.match(rule('.bssid-route-detail p'), /overflow-wrap:\s*anywhere/);
 });
 
-test('radio links use a fixed desktop matrix and a no-scroll receiver list below desktop', () => {
+test('radio links preserve readable matrix minima and fall back to the grouped list', () => {
   assert.match(rule('.radio-link-matrix-wrap'), /overflow:\s*hidden/);
   assert.match(rule('.radio-link-matrix'), /table-layout:\s*fixed/);
+  assert.match(rule('.radio-link-matrix th:first-child,.radio-link-matrix td:first-child'),
+    /width:\s*190px;\s*min-width:\s*190px/);
+  assert.match(rule('.radio-link-matrix th:last-child,.radio-link-matrix td:last-child'),
+    /width:\s*280px;\s*min-width:\s*280px/);
+  assert.match(css,
+    /\.radio-link-matrix th\[data-radio-link-emitter-id\],\s*\.radio-link-matrix td\[data-radio-link-emitter-id\]\{\s*width:205px;min-width:205px\}/);
   assert.match(rule('.radio-link-matrix th,.radio-link-matrix td'),
     /overflow-wrap:\s*anywhere/);
+  assert.match(rule('.radio-link-bssid-name'),
+    /overflow-wrap:\s*normal;[\s\S]*word-break:\s*normal/);
+  assert.match(css,
+    /\.radio-link-bssid-details>summary,.radio-link-tech-details>summary,\s*\.radio-link-unassigned-details>summary\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(rule('.radio-link-route-state'),
+    /display:\s*grid;[\s\S]*overflow-wrap:\s*anywhere/);
+  assert.match(rule('.radio-link-route-state-line'),
+    /display:\s*block;[\s\S]*word-break:\s*normal/);
+  assert.match(css,
+    /\.radio-link-bssid-details>summary::after,.radio-link-tech-details>summary::after,\s*\.radio-link-unassigned-details>summary::after\{[^}]*justify-self:start/);
+  assert.match(html, /document\.createElement\('wbr'\)/);
+  assert.match(html, /radioLinkMatrixLayoutForWidth\(\s*measuredWidth,\s*visibleMatrixEmitterIds\.size,\s*Number\(window\?\.innerWidth\)/);
   assert.match(css,
     /#radio-link-matrix-layout\[data-layout="matrix"\] \.radio-link-list-view\{display:none\}/);
   assert.match(css,
     /#radio-link-matrix-layout\[data-layout="list"\] \.radio-link-matrix-wrap\{display:none\}/);
   assert.match(css, /@media\(max-width:980px\)[\s\S]*?\.radio-link-filter-grid/);
   assert.match(css, /@media\(max-width:700px\)[\s\S]*?\.radio-link-route-facts/);
-  assert.match(rule('.radio-link-bssid-name'), /overflow-wrap:\s*anywhere/);
   assert.match(rule('.radio-link-receiver-card'), /min-width:\s*0/);
   assert.doesNotMatch(rule('.radio-link-matrix-wrap'), /overflow-x:\s*auto/);
+});
+
+test('receiver-level technology column has its own readable minimum width', () => {
+  assert.match(
+    rule('.radio-link-matrix th:last-child,.radio-link-matrix td:last-child'),
+    /width:\s*280px;\s*min-width:\s*280px/);
+  assert.match(html, /RADIO_LINK_MATRIX_TECH_MIN_WIDTH=280/);
+  assert.match(html, /radioLinkMatrixMinimumWidth\(\s*visibleMatrixEmitterIds\.size\)/);
+});
+
+test('canonical BSSID preferences wrap and remain touch-sized at narrow widths', () => {
+  assert.match(rule('.radio-method-row'),
+    /grid-template-columns:\s*minmax\(0,1fr\)\s+auto/);
+  assert.match(rule('.radio-link-bssid-preference'), /max-width:\s*100%/);
+  assert.match(rule('.radio-link-bssid-preference'), /overflow-wrap:\s*anywhere/);
+  assert.match(rule('.radio-link-bssid-preference input'), /width:\s*16px/);
+  assert.match(
+    rule('.radio-method-controls select,.radio-method-controls input,.radio-method-controls button'),
+    /min-height:\s*36px/);
 });
 
 test('canvas charts stay within their responsive graph containers', () => {
