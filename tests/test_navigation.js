@@ -159,7 +159,7 @@ test('existing components remain in their mapped navigation panels', () => {
     ],
     receivers: [
       'sensor-cards', 'advanced-sensor-config', 'receiver-list',
-      'radio-method-list', 'measurement-list', 'links',
+      'radio-method-list', 'links',
     ],
     calibration: ['recalibrate-button', 'calibration-pair-list'],
     alarms: ['alarm-settings-save-status', 'motion-confirmation-seconds'],

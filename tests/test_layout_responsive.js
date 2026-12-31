@@ -55,6 +55,18 @@ test('receiver measurement controls remain readable at desktop, tablet, and mobi
   assert.match(rule('.sensor-measurement-detail'), /overflow-wrap:\s*anywhere/);
 });
 
+test('emitter cards and BSSID summaries shrink and wrap at mobile widths', () => {
+  assert.match(rule('.emitter-card-grid'),
+    /grid-template-columns:\s*repeat\(auto-fit,minmax\(min\(100%,340px\),1fr\)\)/);
+  assert.match(css, /\.emitter-card,\.ap-group\{[^}]*min-width:\s*0/);
+  assert.match(rule('.emitter-card-fact span'), /overflow-wrap:\s*anywhere/);
+  assert.match(css,
+    /@media\(max-width:700px\)\s*\{\s*\.emitter-card-facts\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(css,
+    /@media\(max-width:480px\)\s*\{\s*\.bssid-details>summary\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(rule('.bssid-route-detail p'), /overflow-wrap:\s*anywhere/);
+});
+
 test('canvas charts stay within their responsive graph containers', () => {
   assert.match(rule('canvas#wf'), /width:\s*100%/);
   assert.match(rule('canvas#wf'), /max-width:\s*100%/);

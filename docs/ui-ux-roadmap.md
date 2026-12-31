@@ -28,9 +28,9 @@ requirements.
 | 2b.2a | Dynamic receiver identity and routing | Complete — incorporated into Phase 2B |
 | 2b.2b | Receiver capability and policy controls | Deferred — separate work, not required for Phase 2B completion |
 | 2b.2c | Fusion, fallback, and confirmation | Deferred — separate work, not required for Phase 2B completion |
-| 3 | Radar and independent receiver/emitter status | Phases 3.1, 3.2.1, and 3.2.2 complete and accepted; Phases 3.2.3–3.4 not started |
+| 3 | Radar and independent receiver/emitter status | Phases 3.1 and 3.2.1–3.2.3 accepted; Phases 3.2.4–3.4 not started |
 | 3.1 | Unified receiver, emitter and radio-link status | Complete — accepted after user manual validation and deployment evidence |
-| 3.2 | Receiver and emitter page reorganization | Phases 3.2.1 and 3.2.2 accepted; Phases 3.2.3–3.2.6 not started |
+| 3.2 | Receiver and emitter page reorganization | Phases 3.2.1–3.2.3 accepted; Phases 3.2.4–3.2.6 not started |
 | 3.3 | Multi-receiver radar | Roadmap only; not started |
 | 3.4 | Integrated multi-receiver validation | Roadmap only; not started |
 | 4 | Overview and motion cool-off presentation | Not started |
@@ -1684,8 +1684,10 @@ inducing device outages is outside this deployment-free check.
 **Status:** Phase 3.2.1 (independent receiver and AP administration) was
 implemented, deployed, visually accepted, and closed on 2026-12-30. Phase 3.2.2
 (navigation and common receiver cards) was implemented, controlled-local
-verified, and user-accepted on 2026-12-30. Phases 3.2.3–3.2.6 remain unstarted
-and require separate approval. See the
+verified, and user-accepted on 2026-12-30. Phase 3.2.3 is implemented locally
+and was accepted by the user on 2026-12-30 after automated and isolated browser
+checks. It is not deployed. Phases 3.2.4–3.2.6 remain unstarted and require
+separate approval. See the
 [accepted design and validation record](phase-3.2-receivers-emitters-design.md).
 
 #### Phase 3.2.1 — Independent receiver and AP administration
@@ -1756,6 +1758,45 @@ filtering, and real zero-valued scores. The correction is commit `29b4d92` in
 merge commit are the canonical merge-status record. Focused graph tests passed
 35/35; the complete JavaScript suite passed 82/82; Python passed 276 tests and
 52 subtests; `compileall` and `git diff --check` passed.
+
+#### Phase 3.2.3 — Emitter cards and BSSID details
+
+**Status:** Accepted by the user on 2026-12-30 after automated and seven-width
+isolated Firefox checks. Not deployed.
+
+**Implemented scope:** Emitters now use one compact card per configured AP,
+including APs with no routes. AP administration, BSSID route coverage, receiver
+availability/communication, and measurement freshness remain distinct. Each
+BSSID expands to its receiver-specific route details; disabled APs retain their
+configured BSSID route preferences. The duplicate flat emitter-route list is
+removed, and each BSSID links to the existing canonical receiver preference
+instead of introducing a second editable control. Receiver-level CSI remains
+separate from AP/BSSID cards and is not attributed to an emitter from source or
+channel context. Refreshes preserve expanded BSSID disclosures and focused AP
+controls.
+
+**Validation:** Python tests (276 passed, plus 52 subtests), JavaScript tests
+(95 passed), `python -m compileall -q ravenscope`, and `git diff --check` passed.
+An isolated headless Firefox fixture covered 320, 375, 390, 768, 1024, 1280,
+and 1440 px. It found no page-level or emitter-card content overflow; confirmed
+one fresh RSSI route among three effective-enabled routes and separate
+receiver-level CSI; and retained independent disclosure state, ordering, and
+focused controls through refresh.
+Its AP configuration write was mocked; no configuration write reached the
+network and no live settings were changed. The accepted visual scope was the
+emitter-card content; the existing Settings `.tab-nav` can scroll horizontally
+at 390px. That whole-page navigation behavior is a separate, non-blocking
+follow-up and was not changed in Phase 3.2.3.
+
+**Scope boundary:** Phase 3.2.4's radio-links matrix was not started. The
+receiver-level CSI-gap and per-BSSID RSSI-provenance investigations remain
+separate follow-ups and were not investigated in this phase. Deployment remains
+pending.
+
+**Publication record:** The sanitized snapshot is in
+[PR #8](https://github.com/itdove/raven-scope/pull/8), targeting
+`itdove/raven-scope:main`. GitHub's PR state and resulting merge commit are the
+canonical merge record. This publication does not authorize deployment.
 
 ### Phase 3.3 — Multi-receiver radar
 
