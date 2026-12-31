@@ -1865,6 +1865,11 @@ acceptance remain outstanding. The pre-existing Settings `.tab-nav`
 horizontal-scroll behavior at 390 px remains a separate follow-up and was not
 changed here.
 
+**Publication record:** The sanitized snapshot is in
+[PR #9](https://github.com/itdove/raven-scope/pull/9), targeting
+`itdove/raven-scope:main`. GitHub's PR state and resulting merge commit are the
+canonical publication record. Publication does not authorize deployment.
+
 **Manual review checklist (not yet run):**
 
 | Where | Action | Expected | Failure |

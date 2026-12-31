@@ -817,6 +817,11 @@ hardware, live topology, or live settings were changed. User review and manual
 acceptance are still required. The existing `.tab-nav` horizontal scroll at
 390px remains separate and unchanged.
 
+**Publication record:** The sanitized snapshot is in
+[PR #9](https://github.com/itdove/raven-scope/pull/9), targeting
+`itdove/raven-scope:main`. GitHub's PR state and resulting merge commit are the
+canonical publication record. Publication does not authorize deployment.
+
 ### 3.2.5 — Control migration and redundancy removal
 
 Move each editable setting to its approved canonical view; replace old
