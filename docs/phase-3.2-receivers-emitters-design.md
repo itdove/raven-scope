@@ -756,37 +756,58 @@ review. It is not accepted, deployed, pushed, or published. Stop for review
 before Phase 3.2.5.
 
 The Radio links view now uses a desktop receiver/AP relationship matrix and a
-grouped receiver/AP list at smaller widths or when AP columns do not fit.
+grouped receiver/AP list at smaller widths or when AP columns do not fit. The
+default **Current active relationships** scope shows only effectively enabled
+routes with a fresh current measurement. The explicit **Show
+configured/inactive relationships** scope is for configured, disabled,
+no-sample, stale, and historical/inactive inspection; these states are not
+styled or labeled as current active routes.
+
+For an ESP32 RSSI relationship, the active source must match the receiver's
+current `monitored_source_bssid` / `effective_source_filter.mac`; metadata must
+be fresh and not transitioning; the route's radio context must match the
+current `radio_link_context_id` / source context. Runtime `radio_channel` /
+metadata channel is displayed and, when BSSID channel metadata is present,
+must agree. `wifi_bssid`, configured association, and connected AP are
+displayed only as separate association context and never select the monitored
+source. A different BSSID is inactive even if it has the same SSID. Linux
+receivers keep multiple simultaneous fresh RSSI/BSSID relationships; the ESP32
+single-current-source rule is not applied to Linux.
+
+The current status/topology data schema does not expose SSID. The UI shows SSID
+only if the snapshot explicitly contains it and otherwise says **not reported**;
+it never substitutes an AP label or association network name. There is no
+manual channel control. CSI remains receiver-level and is not attributed to
+the current BSSID at frame level; source/channel context is explanatory only.
+
 Receiver and emitter selection, technology/state filters, BSSID details, and
 unassigned RSSI observations are presentation-only. Configured-link,
 administrative, preference/effective route, freshness, eligibility, contribution,
-communication, calibration, and source facts remain separate. CSI is shown
-outside AP columns as receiver-level data; an AP/source context is not per-frame
-CSI attribution. Existing sensing-link and receiver/BSSID controls remain the
-canonical editable controls and are reached from route inspection rather than
-duplicated.
+communication, calibration, and source facts remain separate. Existing
+sensing-link and receiver/BSSID controls remain canonical and are reached from
+route inspection rather than duplicated. Receiver/emitter selection and open
+native disclosures survive telemetry refresh while route identity is stable.
+Observations with no configured RSSI route remain in a separate unassigned
+section instead of being joined to an AP by proximity or source context.
+There is no matrix horizontal scroller.
 
-The structure retains receiver/emitter selection and open native disclosures
-across telemetry refresh while route identity is stable. Observations with no
-configured RSSI route remain in a separate unassigned section instead of being
-joined to an AP by proximity or source context. The matrix falls back to the
-grouped list when AP columns do not fit; there is no matrix horizontal scroller.
-
-**Validation:** `node --test tests/*.js` passed (114 tests); the Python unittest
-suite passed (276 tests); `python -m compileall -q ravenscope tests` and
-`git diff --check` passed. Isolated headless Firefox checks used 10 simulated
-receivers, 3 emitters, 6 configured BSSIDs, unassigned RSSI observations, and
-receiver-level CSI at 320, 375, 390, 768, 1024, 1280, and 1440 px. The grouped
-list appeared at the first five widths and the matrix at both desktop widths.
-The fixture reported no page or visible Radio links content overflow, no
-JavaScript fixture errors, correct CSI separation, and no configuration-write
-attempts.
+**Validation:** `node --test tests/*.js` passed (121 tests); `python -m pytest
+-q` passed (276 tests, 52 subtests); `python -m compileall -q ravenscope tests`
+and `git diff --check` passed. Isolated headless Firefox checks used 10
+simulated receivers, 3 emitters, 6 configured BSSIDs, unassigned RSSI
+observations, and receiver-level CSI at 320, 375, 390, 768, 1024, 1280, and
+1440 px, plus a 390px ESP32-selected view. The grouped list appeared at the
+first five widths and the matrix at both desktop widths. The fixture reported
+no page or visible Radio links content overflow, no JavaScript fixture errors,
+correct CSI separation, and no configuration-write attempts. It verified that
+the default scope exposed three fresh relationships in the mixed fixture and
+only the selected ESP32's current relationship in the focused mobile view.
 
 Screenshots and the fixture script are in the local, uncommitted evidence folder
 `/tmp/opencode/phase324-firefox/`: `radio-links-320.png`,
-`radio-links-375.png`, `radio-links-390.png`, `radio-links-768.png`,
-`radio-links-1024.png`, `radio-links-1280.png`, `radio-links-1440.png`, and
-`validate.py`.
+`radio-links-375.png`, `radio-links-390.png`, `radio-links-390-esp32.png`,
+`radio-links-768.png`, `radio-links-1024.png`, `radio-links-1280.png`,
+`radio-links-1440.png`, and `validate.py`.
 
 **Limitations:** This was synthetic isolated-fixture validation only; no
 hardware, live topology, or live settings were changed. User review and manual

@@ -154,7 +154,7 @@ body{
 .radio-links-workspace{padding:14px}
 .radio-links-workspace>.eyebrow:not(:first-child){margin-top:16px}
 .radio-links-workspace .sensor-show-all{margin:10px 0}
-.radio-link-filter-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+.radio-link-filter-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
   gap:8px;margin:12px 0 6px}
 .radio-link-filter{display:grid;gap:4px;min-width:0;color:var(--faint);
   font-size:9px}
@@ -226,16 +226,20 @@ body{
 .radio-link-route-controls{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
 .radio-link-tech-row{display:grid;gap:4px;padding:6px;border:1px solid var(--stroke);
   border-radius:7px;color:var(--faint);font-size:8px;line-height:1.45;
-  overflow-wrap:anywhere}
+  min-width:0;overflow-wrap:anywhere}
+.radio-link-tech-details{min-width:0}
+.radio-link-tech-details>summary{grid-template-columns:minmax(0,1fr)}
 .radio-link-tech-row strong{color:var(--text)}
 .radio-link-tech-note{color:var(--amber);font-size:8px;line-height:1.45}
 .radio-link-list-view{display:grid;gap:9px;min-width:0}
 .radio-link-receiver-card{min-width:0;padding:9px;border:1px solid var(--stroke);
   border-radius:10px;background:rgba(255,255,255,.025)}
-.radio-link-receiver-head{display:flex;align-items:center;gap:8px;min-width:0;
+.radio-link-receiver-head{display:grid;align-items:start;gap:4px;min-width:0;
   margin-bottom:7px}
 .radio-link-receiver-head strong,.radio-link-ap-name{max-width:100%;
   overflow-wrap:anywhere}
+.radio-link-source-context{display:block;min-width:0;color:var(--blue);
+  font-size:8px;line-height:1.5;overflow-wrap:anywhere}
 .radio-link-ap-list{display:grid;gap:7px;min-width:0}
 .radio-link-ap-card{min-width:0;padding:7px;border:1px solid var(--stroke);
   border-radius:8px;background:rgba(255,255,255,.02)}
@@ -1580,6 +1584,13 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
                 <select id="radio-link-filter-emitter"
                   aria-label="Select emitter"></select>
               </label>
+              <label class="radio-link-filter">Relationship scope
+                <select id="radio-link-filter-scope"
+                  aria-label="Select radio-link relationship scope">
+                  <option value="active">Current active relationships</option>
+                  <option value="configured">Show configured/inactive relationships</option>
+                </select>
+              </label>
               <label class="radio-link-filter">Technology
                 <select id="radio-link-filter-technology"
                   aria-label="Filter radio-link technology">
@@ -1591,7 +1602,7 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
               <label class="radio-link-filter">Route state
                 <select id="radio-link-filter-state"
                   aria-label="Filter radio-link state">
-                  <option value="all">All configured states</option>
+                  <option value="all">All visible relationship states</option>
                   <option value="not-configured">Not configured</option>
                   <option value="configured">Configured</option>
                   <option value="enabled">Effective route enabled</option>
@@ -1608,8 +1619,9 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
               </label>
             </div>
             <div class="radio-link-filter-note">
-              Filters only change presentation. They never change receiver,
-              emitter, technology, link, or BSSID settings.
+              Active ESP32 RSSI relationships require a fresh effective source
+              BSSID and compatible current radio context. Association BSSID is
+              separate. Scope and filters only change presentation.
             </div>
             <div class="radio-link-legend" aria-label="Radio-link status legend">
               <span><strong>Configured</strong> · relationship exists</span>
@@ -1622,8 +1634,9 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
             <div id="radio-link-matrix-layout" data-layout="list">
               <div class="radio-link-matrix-wrap">
                 <table class="radio-link-matrix" id="radio-link-matrix">
-                  <caption>Rows are receivers; emitter columns group RSSI routes by AP.
-                    CSI is shown separately at receiver scope.</caption>
+                  <caption>Current active scope shows only effective receiver/AP
+                    relationships; configured/inactive routes are opt-in.
+                    CSI is receiver-level.</caption>
                   <thead><tr id="radio-link-matrix-head"></tr></thead>
                   <tbody id="radio-link-matrix-body"></tbody>
                 </table>
@@ -7579,6 +7592,7 @@ function renderBssidStatuses(d){
 const radioLinkViewState={
   receiverId:'',
   emitterId:'',
+  scope:'active',
   technology:'all',
   state:'all',
   selectedRelationshipKey:'',
@@ -7590,6 +7604,39 @@ let radioLinkResizeBound=false;
 
 function radioLinkBssidKey(value){
   return String(value||'').trim().toUpperCase();
+}
+function radioLinkCurrentEsp32Source(receiver,link){
+  const metadata=receiver?.metadata||{};
+  const source=link?.monitored_source||metadata.monitored_source||{};
+  const filter=link?.effective_source_filter||
+    metadata.effective_source_filter||{};
+  const freshness=link?.metadata_status||link?.metadata_freshness||
+    metadata.metadata_freshness||metadata.status||'unavailable';
+  const transitionPending=link?.source_transition_pending===true||
+    metadata.source_transition_pending===true;
+  const bssid=radioLinkBssidKey(link?.monitored_source_bssid||
+    source.mac||filter.mac||'');
+  const resolution=source.resolution||filter.resolution||
+    (bssid?'unknown':'unavailable');
+  const channel=link?.radio_channel??metadata.channel??null;
+  const contextId=link?.radio_link_context_id??link?.source_context_id??
+    metadata.source_context_id??null;
+  const ssid=source.ssid||filter.ssid||metadata.monitored_ssid||
+    metadata.ssid||null;
+  let state='current';
+  if(transitionPending)state='transition-pending';
+  else if(freshness!=='fresh'){
+    state=freshness==='stale'?'stale':'unavailable';
+  }else if(!bssid||['unknown','unfiltered','not_reported','invalid','unset']
+      .includes(resolution)){
+    state='unknown';
+  }else if(channel==null||channel===''){
+    state='channel-unavailable';
+  }
+  return {
+    state,bssid,resolution,freshness,transitionPending,channel,contextId,ssid,
+    current:state==='current'&&!!bssid&&channel!=null,
+  };
 }
 function radioLinkReceiverId(item){
   return item?.receiver_id||item?.receiver||'';
@@ -7629,6 +7676,121 @@ function radioLinkMeasurementStatus(route,sample=null){
 }
 function radioLinkEffectiveEnabled(routeModel){
   return routeModel?.effectiveEnabled===true;
+}
+function radioLinkRouteContextMismatch(route,currentSource,ap,bssid){
+  const routeChannel=route?.radio_channel??route?.channel;
+  if(routeChannel!=null&&currentSource?.channel!=null&&
+      routeChannel!==''&&Number.isFinite(Number(routeChannel))&&
+      Number.isFinite(Number(currentSource.channel))&&
+      Number(routeChannel)!==Number(currentSource.channel)){
+    return true;
+  }
+  const contexts=[
+    route?.radio_link_context_id,
+    route?.source_context_id,
+  ].filter(value=>value!=null&&value!=='');
+  if(currentSource?.contextId!=null&&currentSource.contextId!==''&&
+      contexts.some(value=>String(value)!==String(currentSource.contextId))){
+    return true;
+  }
+  const configuredChannelValue=
+    (ap?.bssid_metadata||{})[radioLinkBssidKey(bssid)]?.channel;
+  const currentChannel=Number(currentSource?.channel);
+  const configuredChannel=Number(configuredChannelValue);
+  return currentSource?.channel!=null&&configuredChannelValue!=null&&
+    configuredChannelValue!==''&&Number.isFinite(currentChannel)&&
+    Number.isFinite(configuredChannel)&&
+    currentChannel!==configuredChannel;
+}
+function radioLinkEsp32RouteSourceMatches(item){
+  if(item?.receiver?.type!=='esp32_csi'||item.measurement!=='rssi'||
+      !item.route||item.currentSource?.current!==true){
+    return false;
+  }
+  return item.route.source_scope==='effective_monitored_source'&&
+    radioLinkBssidKey(item.route.effective_source_bssid||
+      item.route.monitored_source_bssid||'')===item.currentSource.bssid;
+}
+function radioLinkRouteIsCurrent(item){
+  if(!item.route||item.effectiveEnabled!==true||
+      item.receiver?.measurements?.[item.measurement]?.supported===false){
+    return false;
+  }
+  if(radioLinkRelationshipMeasurementStatus(item)!=='Fresh')return false;
+  if(item.receiver?.type==='esp32_csi'&&item.measurement==='rssi'){
+    return item.currentSource?.current===true&&
+      item.bssid===item.currentSource.bssid&&
+      radioLinkEsp32RouteSourceMatches(item)&&
+      item.radioContextMismatch!==true;
+  }
+  if(item.measurement==='rssi')return item.bssid!=null;
+  return item.measurement==='csi'&&item.bssid==null;
+}
+function radioLinkRelationshipLabel(item){
+  if(item.measurement==='csi'){
+    return item.activeRelationship
+      ?'Current active receiver-level path'
+      :item.route?'Configured/inactive receiver-level path'
+        :'Receiver-level path not configured';
+  }
+  if(item.activeRelationship){
+    return item.receiver?.type==='esp32_csi'
+      ?'Current active monitored source'
+      :'Current active RSSI/BSSID relationship';
+  }
+  if(item.receiver?.type==='esp32_csi'){
+    if(item.currentSource?.current&&item.bssid!==item.currentSource.bssid){
+      return item.sample||item.route?.sample_ts!=null
+        ?'Historical/inactive · not the current monitored BSSID'
+        :'Configured/inactive · not the current monitored BSSID';
+    }
+    if(item.radioContextMismatch){
+      return 'Historical/inactive · radio context mismatch';
+    }
+    if(item.currentSource?.current&&item.route&&
+        !radioLinkEsp32RouteSourceMatches(item)){
+      return 'Inactive · route effective-source attribution mismatch';
+    }
+    if(!item.currentSource?.current){
+      return `Inactive · effective source ${item.currentSource?.state||'unknown'}`;
+    }
+    if(item.route){
+      if(!item.effectiveEnabled)return 'Current source · sensing route disabled';
+      return `Configured/inactive · ${radioLinkRelationshipMeasurementStatus(item)}`;
+    }
+  }
+  if(item.route){
+    if(!item.effectiveEnabled)return 'Configured/inactive · route disabled';
+    return `Configured/inactive · ${radioLinkRelationshipMeasurementStatus(item)}`;
+  }
+  return 'Not configured';
+}
+function radioLinkRelationshipMeasurementStatus(item){
+  if(item.receiver?.type==='esp32_csi'&&item.measurement==='rssi'&&
+      item.route){
+    if(item.currentSource?.current&&item.bssid!==item.currentSource.bssid){
+      return item.sample||item.route.sample_ts!=null
+        ?'Historical sample · not current monitored source'
+        :'No sample for current monitored source';
+    }
+    if(item.radioContextMismatch){
+      return item.sample||item.route.sample_ts!=null
+        ?'Historical sample · radio context mismatch'
+        :'No current-context sample';
+    }
+    if(item.currentSource?.current&&
+        !radioLinkEsp32RouteSourceMatches(item)){
+      return item.sample||item.route.sample_ts!=null
+        ?'Unverified sample · source attribution mismatch'
+        :'No current-source attribution';
+    }
+    if(!item.currentSource?.current){
+      return item.sample||item.route.sample_ts!=null
+        ?'Historical sample · current source unverified'
+        :'No current source sample';
+    }
+  }
+  return radioLinkMeasurementStatus(item.route,item.sample);
 }
 function radioLinkRouteState(routeModel){
   if(!routeModel?.route)return 'Not configured';
@@ -7693,7 +7855,9 @@ function radioLinkRouteModel(route,receiver,ap,link,measurement,bssid=null,d={})
     link?.emitter_gate_suspended===true||
     route?.emitter_gate_status==='suspended'||
     link?.emitter_gate_status==='suspended');
-  return {
+  const currentSource=receiver?.type==='esp32_csi'
+    ?radioLinkCurrentEsp32Source(receiver,link):null;
+  const item={
     key:JSON.stringify([
       receiver?.id||radioLinkReceiverId(route),ap?.id||'receiver-level',
       radioLinkBssidKey(bssid),measurement,route?.link_id||link?.id||'unconfigured'
@@ -7704,6 +7868,7 @@ function radioLinkRouteModel(route,receiver,ap,link,measurement,bssid=null,d={})
     route:route||null,
     measurement,
     bssid:bssid==null?null:radioLinkBssidKey(bssid),
+    currentSource,
     measurementEnabled,
     linkEnabled,
     receiverEnabled,
@@ -7713,6 +7878,11 @@ function radioLinkRouteModel(route,receiver,ap,link,measurement,bssid=null,d={})
     sourceGateSuspended,
     sourceBssid:route?.effective_source_bssid||route?.monitored_source_bssid||null,
   };
+  item.radioContextMismatch=measurement==='rssi'&&
+    receiver?.type==='esp32_csi'&&
+    radioLinkRouteContextMismatch(route,currentSource,ap,bssid);
+  item.activeRelationship=radioLinkRouteIsCurrent(item);
+  return item;
 }
 function radioLinkRouteMatchesState(routeModel,state){
   if(state==='all')return true;
@@ -7741,13 +7911,13 @@ function radioLinkRouteMatchesState(routeModel,state){
       (routeModel.route.disabled_by||[]).length>0;
   }
   if(state==='fresh'){
-    return radioLinkMeasurementStatus(routeModel.route)==='Fresh';
+    return radioLinkRelationshipMeasurementStatus(routeModel)==='Fresh';
   }
   if(state==='no-sample'){
-    return radioLinkMeasurementStatus(routeModel.route)==='No sample observed';
+    return radioLinkRelationshipMeasurementStatus(routeModel)==='No sample observed';
   }
   if(state==='stale'){
-    return radioLinkMeasurementStatus(routeModel.route)==='Stale';
+    return radioLinkRelationshipMeasurementStatus(routeModel)==='Stale';
   }
   if(state==='eligible')return routeModel.route.eligible_for_detection===true;
   if(state==='contributing')return routeModel.route.contributing===true;
@@ -7775,6 +7945,9 @@ function radioLinkModel(d){
         radioLinkBssidKey(row.bssid)===radioLinkBssidKey(bssid)))||null;
   const receiverRows=receivers.map(receiver=>{
     const receiverId=receiver.id;
+    const receiverRssiLink=findLink(receiverId,'rssi');
+    const currentSource=receiver.type==='esp32_csi'
+      ?radioLinkCurrentEsp32Source(receiver,receiverRssiLink):null;
     const apCells=accessPoints.map(ap=>{
       const bssids=(ap.bssids||[]).map(rawBssid=>{
         const bssid=radioLinkBssidKey(rawBssid);
@@ -7813,7 +7986,7 @@ function radioLinkModel(d){
       });
       return {measurement,links:techLinks,entries};
     });
-    return {receiver,apCells,technologies};
+    return {receiver,apCells,technologies,currentSource};
   });
   const unassignedRoutes=routes.filter(route=>
     route.measurement==='rssi'&&
@@ -7890,7 +8063,7 @@ function radioLinkRouteFacts(item){
       bssidFact,
       ['Effective receiver route',radioLinkBoolText(item.effectiveEnabled,
         'Enabled','Disabled')],
-      ['Measurement',radioLinkMeasurementStatus(route)],
+      ['Measurement',radioLinkRelationshipMeasurementStatus(item)],
       ['Detection eligibility',typeof route.eligible_for_detection==='boolean'
         ?route.eligible_for_detection?'Eligible':'Not eligible':'Not reported'],
       ['Active-update contribution',typeof route.contributing==='boolean'
@@ -7915,11 +8088,39 @@ function radioLinkRouteFacts(item){
         ?bssidFact:['BSSID preference','No route preference reported'],
       ['Effective receiver route','Not applicable'],
       ['Measurement',item.sample
-        ?radioLinkMeasurementStatus(null,item.sample)
+        ?radioLinkRelationshipMeasurementStatus(item)
         :'No configured route; no sample is implied'],
       ['Detection eligibility','Not applicable'],
       ['Active-update contribution','Not contributing'],
     ];
+  if(route){
+    configuredGates.unshift(['Relationship scope',
+      radioLinkRelationshipLabel(item)]);
+  }
+  if(item.receiver?.type==='esp32_csi'){
+    configuredGates.push(['Effective monitored source',
+      item.currentSource?.bssid||item.currentSource?.state||'unknown']);
+    configuredGates.push(['Runtime radio channel',
+      item.currentSource?.channel==null
+        ?'Not reported':String(item.currentSource.channel)]);
+    if(item.measurement==='rssi'&&item.bssid){
+      const configuredChannel=
+        (item.ap?.bssid_metadata||{})[radioLinkBssidKey(item.bssid)]?.channel;
+      configuredGates.push(['Configured BSSID channel',
+        configuredChannel==null||configuredChannel===''
+          ?'Not reported':String(configuredChannel)]);
+    }
+    if(item.currentSource?.contextId){
+      configuredGates.push(['Radio context',item.currentSource.contextId]);
+    }
+    const associationBssid=item.receiver.metadata?.connected_ap?.bssid||
+      item.receiver.metadata?.configured_association?.bssid||
+      item.receiver.metadata?.wifi_bssid;
+    if(associationBssid){
+      configuredGates.push(['Association BSSID · not source',
+        radioLinkBssidKey(associationBssid)]);
+    }
+  }
   const sampleAge=route?.sample_age??item.sample?.sample_age;
   if(sampleAge!=null&&Number.isFinite(Number(sampleAge))){
     configuredGates.push(['Sample age',`${Number(sampleAge).toFixed(1)} s`]);
@@ -7957,6 +8158,72 @@ function radioLinkRouteFacts(item){
       `${item.sourceBssid} · context only, not per-frame identity`]);
   }
   return configuredGates;
+}
+function radioLinkBssidDisplay(item){
+  if(item.bssid==null)return 'RSSI · no BSSID attribution';
+  const bssid=radioLinkBssidKey(item.bssid);
+  if(item.receiver?.type!=='esp32_csi'){
+    return `${item.label||item.ap?.name||'Emitter'} · ${bssid}`;
+  }
+  const metadata=(item.ap?.bssid_metadata||{})[bssid]||{};
+  const currentSource=item.currentSource||{};
+  const currentEspSource=item.receiver?.type==='esp32_csi'&&
+    currentSource.bssid===bssid;
+  const ssid=(currentEspSource?currentSource.ssid:null)||
+    metadata.ssid||item.ap?.ssid||null;
+  const channel=currentEspSource
+    ?currentSource.channel:metadata.channel;
+  const channelText=channel==null?'not reported':
+    `${channel}${currentEspSource?' · runtime':' · configured'}`;
+  return `${item.ap?.name||item.label||'Emitter'} · `+
+    `SSID: ${ssid||'not reported'} · BSSID: ${bssid} · `+
+    `channel: ${channelText}`;
+}
+function radioLinkReceiverSourceLabel(row,accessPoints){
+  const receiver=row.receiver;
+  if(receiver?.type!=='esp32_csi')return '';
+  const current=row.currentSource||radioLinkCurrentEsp32Source(receiver,null);
+  const ap=(accessPoints||[]).find(item=>
+    (item.bssids||[]).some(bssid=>
+      radioLinkBssidKey(bssid)===current.bssid));
+  const apMetadata=(ap?.bssid_metadata||{})[current.bssid]||{};
+  const ssid=current.ssid||apMetadata.ssid||ap?.ssid||
+    receiver.metadata?.ssid||null;
+  const associationBssid=receiver.metadata?.connected_ap?.bssid||
+    receiver.metadata?.configured_association?.bssid||
+    receiver.metadata?.wifi_bssid;
+  let label;
+  const runtimeChannel=Number(current.channel);
+  const configuredChannel=Number(apMetadata.channel);
+  const channelMismatch=ap&&current.channel!=null&&
+    apMetadata.channel!=null&&apMetadata.channel!==''&&
+    Number.isFinite(runtimeChannel)&&
+    Number.isFinite(configuredChannel)&&runtimeChannel!==configuredChannel;
+  if(current.current&&channelMismatch){
+    label=`Current source BSSID: ${current.bssid} · channel mismatch · `+
+      `runtime ${current.channel}, configured ${apMetadata.channel} · `+
+      'relationship not active';
+  }else if(current.current&&ap){
+    label=`Active monitored Wi-Fi context · SSID: ${ssid||'not reported'} · `+
+      `BSSID: ${current.bssid} · channel: ${current.channel}`;
+    label+=` · emitter: ${ap.name||ap.id}`;
+  }else if(current.current){
+    label=`Current effective monitored context unresolved in AP inventory · `+
+      `SSID: ${ssid||'not reported'} · BSSID: ${current.bssid} · `+
+      `channel: ${current.channel} · not shown as an active AP relationship`;
+  }else if(current.bssid){
+    label=`Effective source not active (${current.state}) · `+
+      `last reported BSSID: ${current.bssid} · channel: `+
+      `${current.channel==null?'not reported':current.channel}`;
+  }else{
+    label=`No verified active monitored Wi-Fi context · source ${current.state}`;
+  }
+  if(associationBssid&&
+      radioLinkBssidKey(associationBssid)!==current.bssid){
+    label+=` · association BSSID (separate): `+
+      `${radioLinkBssidKey(associationBssid)}`;
+  }
+  return label;
 }
 function radioLinkRouteStateClass(item){
   const value=radioLinkRouteState(item).toLowerCase();
@@ -8036,16 +8303,18 @@ function radioLinkUpdateRouteDetails(nodes,item,d,kind){
   nodes.details.open=radioLinkViewState.expandedKeys.has(item.key);
   const bssidText=item.measurement==='csi'
     ?'Receiver-level CSI'
-    :item.bssid||'RSSI · no BSSID attribution';
+    :radioLinkBssidDisplay(item);
   nodes.name.textContent=kind==='csi'
-    ?`${item.receiver?.name||item.receiver?.id||'Receiver'} · CSI · receiver-level`+
-      (item.sourceBssid?` · source context ${item.sourceBssid}`:'')
-    :`${item.label} · ${bssidText}`;
+    ?`${item.receiver?.name||item.receiver?.id||'Receiver'} · `+
+      `CSI · receiver-level${item.sourceBssid
+        ?` · Wi-Fi context BSSID ${item.sourceBssid}; not per-frame attribution`:''}`
+    :bssidText;
   const routeState=radioLinkRouteState(item);
-  const measurement=radioLinkMeasurementStatus(item.route,item.sample);
-  nodes.state.textContent=kind==='csi'
-    ?`${item.route?'Configured':'Not configured'} · ${measurement}`
-    :`${routeState} · ${measurement}`;
+  const measurement=radioLinkRelationshipMeasurementStatus(item);
+  const relationship=radioLinkRelationshipLabel(item);
+  nodes.state.textContent=item.route
+    ?`${relationship} · ${routeState} · ${measurement}`
+    :`${relationship} · ${measurement}`;
   nodes.state.className=`radio-link-route-state ${radioLinkRouteStateClass(item)}`;
   const facts=radioLinkRouteFacts(item);
   facts.forEach(([label,value])=>{
@@ -8118,10 +8387,12 @@ function radioLinkCreateCell(parent,receiver,ap,kind){
   const summaryText=document.createElement('span');
   const routes=document.createElement('div');
   routes.className='radio-link-bssid-list';
+  const empty=document.createElement('div');
+  empty.className='radio-link-empty';
   summary.appendChild(summaryText);
-  cell.append(summary,routes);
+  cell.append(summary,routes,empty);
   parent.appendChild(cell);
-  return {node:cell,summaryText,routes,receiver,ap};
+  return {node:cell,summaryText,routes,empty,receiver,ap};
 }
 function radioLinkCreateTechnologyCell(parent,receiver,kind){
   const cell=document.createElement(kind==='matrix'?'td':'section');
@@ -8150,6 +8421,7 @@ function radioLinkAddStructure(model){
   const listCells=new Map();
   const techCells=new Map();
   const listTechCells=new Map();
+  const listEmptyStates=new Map();
   const receiverHeader=document.createElement('th');
   receiverHeader.scope='col';
   receiverHeader.textContent='Receiver';
@@ -8170,7 +8442,12 @@ function radioLinkAddStructure(model){
     tr.dataset.radioLinkReceiverRow=row.receiver.id;
     const receiverHeader=document.createElement('th');
     receiverHeader.scope='row';
-    receiverHeader.textContent=row.receiver.name||row.receiver.id;
+    const matrixReceiverName=document.createElement('strong');
+    matrixReceiverName.textContent=row.receiver.name||row.receiver.id;
+    const matrixSource=document.createElement('span');
+    matrixSource.className='radio-link-source-context';
+    matrixSource.textContent=radioLinkReceiverSourceLabel(row,model.accessPoints);
+    receiverHeader.append(matrixReceiverName,matrixSource);
     tr.appendChild(receiverHeader);
     row.apCells.forEach(item=>{
       const cell=radioLinkCreateCell(tr,row.receiver,item.ap,'matrix');
@@ -8188,7 +8465,10 @@ function radioLinkAddStructure(model){
     cardHead.className='radio-link-receiver-head';
     const receiverName=document.createElement('strong');
     receiverName.textContent=row.receiver.name||row.receiver.id;
-    cardHead.appendChild(receiverName);
+    const sourceContext=document.createElement('span');
+    sourceContext.className='radio-link-source-context';
+    sourceContext.textContent=radioLinkReceiverSourceLabel(row,model.accessPoints);
+    cardHead.append(receiverName,sourceContext);
     card.appendChild(cardHead);
     const apList=document.createElement('div');
     apList.className='radio-link-ap-list';
@@ -8201,11 +8481,19 @@ function radioLinkAddStructure(model){
       listCells.set(item.key,cell);
     });
     card.appendChild(apList);
+    const emptyState=document.createElement('div');
+    emptyState.className='radio-link-empty';
+    emptyState.hidden=true;
+    emptyState.textContent=
+      'No current active RSSI/BSSID relationship is verified. '+
+      'Choose “Show configured/inactive relationships” to inspect other routes.';
+    card.appendChild(emptyState);
+    listEmptyStates.set(row.receiver.id,emptyState);
     const tech=radioLinkCreateTechnologyCell(card,row.receiver,'list');
     listTechCells.set(row.receiver.id,tech);
     list.appendChild(card);
   });
-  return {matrixCells,listCells,techCells,listTechCells};
+  return {matrixCells,listCells,techCells,listTechCells,listEmptyStates};
 }
 function radioLinkTechnologySummary(receiver,technology){
   const links=technology.links||[];
@@ -8228,7 +8516,9 @@ function radioLinkTechnologySummary(receiver,technology){
   }
   const routeSummary=routes.length
     ?routes.map(item=>
-      `${radioLinkRouteState(item)} · ${radioLinkMeasurementStatus(item.route)}`+
+      `${radioLinkRelationshipLabel(item)} · `+
+      `${radioLinkRouteState(item)} · `+
+      `${radioLinkRelationshipMeasurementStatus(item)}`+
       ` · ${item.route?.eligible_for_detection===true?'eligible':'not eligible'}`+
       ` · ${item.route?.contributing===true?'contributing':'not contributing'}`
     ).join('; ')
@@ -8275,29 +8565,40 @@ function radioLinkUpdateTechnologyCell(cell,row,d,filters){
 }
 function radioLinkUpdateCell(cell,item,d,filters){
   const techOnly=radioLinkViewState.technology==='csi';
-  const matches=item.bssids.filter(routeModel=>
+  const visibleRoutes=item.bssids.filter(routeModel=>
+    radioLinkViewState.scope==='configured'||routeModel.activeRelationship);
+  const matches=visibleRoutes.filter(routeModel=>
     radioLinkViewState.technology!=='csi'&&
     radioLinkRouteMatchesState(routeModel,filters.state));
   const totalConfigured=item.bssids.filter(routeModel=>routeModel.route).length;
-  const enabled=item.bssids.filter(routeModel=>routeModel.effectiveEnabled).length;
-  const fresh=item.bssids.filter(routeModel=>
-    radioLinkMeasurementStatus(routeModel.route,routeModel.sample)==='Fresh').length;
+  const active=item.bssids.filter(routeModel=>routeModel.activeRelationship).length;
+  const enabled=visibleRoutes.filter(routeModel=>routeModel.effectiveEnabled).length;
+  const fresh=visibleRoutes.filter(routeModel=>
+    radioLinkRelationshipMeasurementStatus(routeModel)==='Fresh').length;
   const empty=!item.bssids.length;
+  const visibleByScope=radioLinkViewState.scope==='configured'||
+    visibleRoutes.length>0;
   cell.summaryText.textContent=techOnly
     ?'CSI is receiver-level and is not placed in this AP/BSSID cell.'
     :empty?'Not configured · this emitter has no BSSID route'
-      :`${item.bssids.length} BSSIDs · ${totalConfigured} configured · `+
-        `${enabled} enabled · ${fresh} fresh`+
+      :radioLinkViewState.scope==='active'
+        ?`${active} current active relationship${active===1?'':'s'} · `+
+          `${enabled} enabled · ${fresh} fresh`
+        :`${item.bssids.length} BSSIDs · ${totalConfigured} configured · `+
+          `${active} current active · ${enabled} enabled · ${fresh} fresh`+
         (filters.state==='all'?'':` · ${matches.length} match filter`);
   cell.routes.hidden=techOnly||empty;
-  if(!empty&&!techOnly){
-    radioLinkEnsureRouteDetails(cell.routes,item.bssids,d,'rssi',filters);
+  cell.empty.hidden=visibleByScope;
+  if(!visibleByScope){
+    cell.empty.textContent='No current active relationship';
+  }else if(!empty&&!techOnly){
+    radioLinkEnsureRouteDetails(cell.routes,visibleRoutes,d,'rssi',filters);
   }
   cell.node.classList.toggle('is-selected',
     radioLinkViewState.receiverId===item.receiver.id&&
     radioLinkViewState.emitterId===item.ap.id&&
     !!radioLinkViewState.receiverId&&!!radioLinkViewState.emitterId);
-  cell.node.hidden=!!radioLinkViewState.emitterId&&
+  cell.node.hidden=!visibleByScope||!!radioLinkViewState.emitterId&&
     radioLinkViewState.emitterId!==item.ap.id;
 }
 function radioLinkUpdateUnassigned(model,d,filters){
@@ -8348,11 +8649,13 @@ function radioLinkPopulateSelect(select,allLabel,items,value){
 function radioLinkBindFilters(){
   const receiver=$('#radio-link-filter-receiver');
   const emitter=$('#radio-link-filter-emitter');
+  const scope=$('#radio-link-filter-scope');
   const technology=$('#radio-link-filter-technology');
   const state=$('#radio-link-filter-state');
   const controls=[
     [receiver,()=>radioLinkViewState.receiverId=receiver.value],
     [emitter,()=>radioLinkViewState.emitterId=emitter.value],
+    [scope,()=>radioLinkViewState.scope=scope.value||'active'],
     [technology,()=>radioLinkViewState.technology=technology.value||'all'],
     [state,()=>radioLinkViewState.state=state.value||'all'],
   ];
@@ -8413,8 +8716,10 @@ function renderRadioLinkMatrixWorkspace(d){
   radioLinkPopulateSelect($('#radio-link-filter-emitter'),'All emitters',
     model.accessPoints.map(ap=>({id:ap.id,label:ap.name||ap.id})),
     radioLinkViewState.emitterId);
+  const scope=$('#radio-link-filter-scope');
   const technology=$('#radio-link-filter-technology');
   const state=$('#radio-link-filter-state');
+  if(scope)scope.value=radioLinkViewState.scope;
   if(technology)technology.value=radioLinkViewState.technology;
   if(state)state.value=radioLinkViewState.state;
   const structureKey=JSON.stringify([
@@ -8430,8 +8735,15 @@ function renderRadioLinkMatrixWorkspace(d){
   const width=typeof window!=='undefined'&&Number(window.innerWidth)>0
     ?Number(window.innerWidth):0;
   const maxColumns=Math.max(1,Math.floor((width-400)/240));
+  const currentEmitterCount=radioLinkViewState.scope==='configured'
+    ?model.accessPoints.length
+    :model.accessPoints.filter(ap=>model.receivers.some(row=>
+      (!radioLinkViewState.receiverId||
+        row.receiver.id===radioLinkViewState.receiverId)&&
+      row.apCells.some(cell=>cell.ap.id===ap.id&&
+        cell.bssids.some(item=>item.activeRelationship)))).length;
   layout.dataset.layout=width>=1200&&model.accessPoints.length>0&&
-    model.accessPoints.length<=maxColumns?'matrix':'list';
+    currentEmitterCount<=maxColumns?'matrix':'list';
   if(!radioLinkResizeBound&&typeof window!=='undefined'&&
       typeof window.addEventListener==='function'){
     window.addEventListener('resize',()=>{
@@ -8442,9 +8754,20 @@ function renderRadioLinkMatrixWorkspace(d){
   const filters={
     receiverId:radioLinkViewState.receiverId,
     emitterId:radioLinkViewState.emitterId,
+    scope:radioLinkViewState.scope,
     technology:radioLinkViewState.technology,
     state:radioLinkViewState.state,
   };
+  const visibleEmitterIds=new Set();
+  model.receivers.forEach(row=>{
+    if(filters.receiverId&&row.receiver.id!==filters.receiverId)return;
+    row.apCells.forEach(item=>{
+      if(filters.scope==='configured'||
+          item.bssids.some(route=>route.activeRelationship)){
+        visibleEmitterIds.add(item.ap.id);
+      }
+    });
+  });
   model.receivers.forEach(row=>{
     const selectedReceiver=!filters.receiverId||
       row.receiver.id===filters.receiverId;
@@ -8454,6 +8777,10 @@ function renderRadioLinkMatrixWorkspace(d){
       matrixRow.hidden=!selectedReceiver;
       matrixRow.children[0]?.classList.toggle(
         'is-selected',!!filters.receiverId&&selectedReceiver);
+      const source=matrixRow.children[0]?.querySelector(
+        '.radio-link-source-context');
+      if(source)source.textContent=
+        radioLinkReceiverSourceLabel(row,model.accessPoints);
     }
     const listCard=[...$('#radio-link-list-view').children].find(item=>
       item.dataset.radioLinkReceiverCard===row.receiver.id);
@@ -8461,6 +8788,9 @@ function renderRadioLinkMatrixWorkspace(d){
       listCard.hidden=!selectedReceiver;
       listCard.classList.toggle(
         'is-selected',!!filters.receiverId&&selectedReceiver);
+      const source=listCard.querySelector('.radio-link-source-context');
+      if(source)source.textContent=
+        radioLinkReceiverSourceLabel(row,model.accessPoints);
     }
     row.apCells.forEach(item=>{
       const cellKey=item.key;
@@ -8473,11 +8803,22 @@ function renderRadioLinkMatrixWorkspace(d){
     const listTech=radioLinkWorkspaceDom.listTechCells.get(row.receiver.id);
     if(matrixTech)radioLinkUpdateTechnologyCell(matrixTech,row,d,filters);
     if(listTech)radioLinkUpdateTechnologyCell(listTech,row,d,filters);
+    const listEmpty=radioLinkWorkspaceDom.listEmptyStates.get(row.receiver.id);
+    if(listEmpty){
+      const hasVisibleEmitter=row.apCells.some(item=>
+        (!filters.emitterId||item.ap.id===filters.emitterId)&&
+        (filters.scope==='configured'||
+          item.bssids.some(route=>route.activeRelationship)));
+      listEmpty.hidden=filters.scope==='configured'||hasVisibleEmitter||
+        !selectedReceiver;
+    }
   });
   $('#radio-link-matrix-head').querySelectorAll(
     '[data-radio-link-emitter-id]').forEach(column=>{
-      column.hidden=!!filters.emitterId&&
-        column.dataset.radioLinkEmitterId!==filters.emitterId;
+      column.hidden=!visibleEmitterIds.has(column.dataset.radioLinkEmitterId)||
+        !!filters.emitterId&&
+          column.dataset.radioLinkEmitterId!==filters.emitterId||
+        filters.technology==='csi';
       column.classList.toggle(
         'is-selected',!!filters.emitterId&&
           column.dataset.radioLinkEmitterId===filters.emitterId);
@@ -8487,8 +8828,10 @@ function renderRadioLinkMatrixWorkspace(d){
     feedback.textContent=
       `${model.receivers.filter(row=>!filters.receiverId||
         row.receiver.id===filters.receiverId).length} receiver rows · `+
-      `${model.accessPoints.filter(ap=>!filters.emitterId||
-        ap.id===filters.emitterId).length} emitter columns · `+
+      `${model.accessPoints.filter(ap=>
+        (!filters.emitterId||ap.id===filters.emitterId)&&
+        (filters.scope==='configured'||visibleEmitterIds.has(ap.id))).length} `+
+      `${filters.scope==='active'?'active ':'configured '}emitter columns · `+
       `presentation filters only. CSI stays receiver-level.`;
   }
   radioLinkUpdateUnassigned(model,d,filters);

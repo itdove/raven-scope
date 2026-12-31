@@ -1806,12 +1806,30 @@ canonical merge record. This publication does not authorize deployment.
 user review. It is not accepted, deployed, pushed, or published. Stop here for
 review; do not start Phase 3.2.5.
 
-**Implemented scope:** Radio links now show a receiver-by-emitter matrix on
-wide screens and a grouped receiver/AP list on tablet and mobile, with a
-responsive fallback when AP columns do not fit. AP columns group BSSID-level
-RSSI route disclosures. Missing routes are explicitly unconfigured; unassigned
-RSSI routes and measurements remain outside AP columns. CSI stays in a
-receiver-level technology row and is never assigned to a BSSID. Route
+**Implemented scope:** Radio links show a receiver-by-emitter matrix on wide
+screens and a grouped receiver/AP list on tablet and mobile, with a responsive
+fallback when AP columns do not fit. The default scope is **Current active
+relationships**; **Show configured/inactive relationships** is an explicit
+inspection option. A relationship is current/active only when its route is
+effectively enabled and has a fresh measurement. Linux receivers retain
+multiple simultaneous fresh RSSI/BSSID paths. ESP32 RSSI is current/active
+only when the route's effective-source BSSID exactly matches the receiver's
+fresh, non-transitioning current source and its radio context matches. Other
+configured, disabled, no-sample, stale, or historical ESP32 BSSIDs do not
+appear as active relationships.
+
+For ESP32s, source identity comes from `monitored_source_bssid` /
+`effective_source_filter.mac`, never `wifi_bssid` or association BSSID. Runtime
+channel comes from current receiver metadata (`radio_channel` /
+`metadata.channel`); it is displayed and checked against route context and
+configured BSSID channel metadata when available. Same-SSID AP radios remain
+distinct by BSSID and channel. SSID is shown only when explicitly present in
+the snapshot; the current status/topology schema does not report an SSID, so
+the UI says **not reported** rather than substituting an AP label. No channel
+control is added to the UI. CSI remains receiver-level; showing the ESP32's
+monitored Wi-Fi context is not per-frame CSI attribution.
+
+Unassigned RSSI routes and measurements remain outside AP columns. Route
 configuration, receiver/emitter administration, sensing-link/measurement/BSSID
 preferences, effective route enablement, measurement freshness, eligibility,
 contribution, communication, calibration, and source context remain distinct.
@@ -1820,20 +1838,23 @@ and BSSID controls remain canonical and are reached through links, not
 duplicated in the matrix. Selection and open disclosures survive telemetry
 refresh while route identity is stable.
 
-**Validation:** `node --test tests/*.js` (114 passed), Python unittest suite
-(276 passed), `python -m compileall -q ravenscope tests`, and
+**Validation:** `node --test tests/*.js` (121 passed), `python -m pytest -q`
+(276 passed, 52 subtests), `python -m compileall -q ravenscope tests`, and
 `git diff --check` passed. An isolated Firefox fixture used 10 simulated
 receivers, 3 emitters, 6 configured BSSIDs, unassigned RSSI, and receiver-level
-CSI at 320, 375, 390, 768, 1024, 1280, and 1440 px. The first five widths
-rendered the grouped list; both desktop widths rendered the matrix. Firefox
-reported no page or visible radio-link element overflow, no fixture errors,
-correct CSI separation, and zero configuration-write attempts.
+CSI at 320, 375, 390, 768, 1024, 1280, and 1440 px, plus a focused ESP32
+receiver view at 390 px. The first five widths rendered the grouped list; both
+desktop widths rendered the matrix. Firefox reported no page or visible
+radio-link element overflow, no fixture errors, correct CSI separation, and
+zero configuration-write attempts. The default view showed only three fresh
+relationships in the mixed fixture; the focused ESP32 view showed only its
+current source relationship.
 
 Screenshots and the isolated fixture script are local evidence under
 `/tmp/opencode/phase324-firefox/`: `radio-links-320.png`,
-`radio-links-375.png`, `radio-links-390.png`, `radio-links-768.png`,
-`radio-links-1024.png`, `radio-links-1280.png`, `radio-links-1440.png`, and
-`validate.py`. They are not committed or published.
+`radio-links-375.png`, `radio-links-390.png`, `radio-links-390-esp32.png`,
+`radio-links-768.png`, `radio-links-1024.png`, `radio-links-1280.png`,
+`radio-links-1440.png`, and `validate.py`. They are not committed or published.
 
 **Limitations:** This is a synthetic, read-only browser fixture, not a live
 hardware, device, topology, or settings validation. Manual review and
@@ -1845,8 +1866,9 @@ changed here.
 
 | Where | Action | Expected | Failure |
 |---|---|---|---|
-| Settings → Receivers & Emitters → Radio links at 1280/1440 px | Inspect the matrix; select one receiver and one emitter; expand two BSSID routes. | Receiver rows, AP columns, BSSID names, and full addresses remain readable; selection is visible and disclosures toggle independently. | A route is missing, a BSSID is clipped, CSI appears in an AP cell, or selection changes configuration. |
+| Settings → Receivers & Emitters → Radio links at 1280/1440 px | In current-active scope inspect an ESP32 and Linux receiver; then enable configured/inactive scope. | ESP32 shows only a fresh current effective-source BSSID/channel match; Linux can show multiple fresh BSSIDs; same-SSID radios remain separate; stale/inactive routes are labeled only in opt-in scope. | Association BSSID, SSID alone, channel alone, or historical source makes a route appear current; CSI appears BSSID-attributed. |
 | Same view at 1024/768/390/375/320 px | Inspect the grouped list and navigate every receiver/AP/BSSID. | No page or content horizontal overflow; names and BSSIDs wrap; every route remains reachable by keyboard and touch. | Horizontal scrolling is required to inspect status or a route/control is inaccessible. |
+| ESP32 source context and association metadata | Compare effective source MAC, runtime channel, configured BSSID channel, and association BSSID. | Active context uses exact effective BSSID plus compatible runtime channel; association is identified separately; unknown/mismatch is not treated as active. | Association identity substitutes for effective source, or channel mismatch is silently accepted. |
 | Any open route detail, then allow a telemetry refresh | Keep multiple route disclosures open and the selected relationship active. | The same route details remain open/selected and updated telemetry changes only its facts. | Refresh closes or moves an unchanged route disclosure or selection. |
 | Route state filter | Filter for unconfigured, administratively disabled, source-gated, preference-disabled, fresh, no-sample, stale, eligible, and contributing. | Only matching presentation rows are shown; configuration and telemetry are not modified. | The filter changes a setting or conflates administration, source gating, freshness, eligibility, and contribution. |
 | Receiver-level CSI row and Unassigned RSSI observations | Inspect fresh/stale CSI and an RSSI observation without a configured AP route. | CSI remains receiver-level with source context only; unassigned RSSI is shown separately without inferred AP attribution. | CSI is placed in an AP/BSSID cell or an unknown RSSI observation is silently joined to an AP. |
