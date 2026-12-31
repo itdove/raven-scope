@@ -87,6 +87,9 @@ class Element {
       if (selector === '[data-bssid-route-toggle]') {
         return element.dataset.bssidRouteToggle === 'true';
       }
+      if (selector === '[data-bssid-preference-control]') {
+        return element.dataset.bssidPreferenceControl === 'true';
+      }
       return false;
     };
     const visit = element => {
@@ -394,8 +397,8 @@ function makeRenderer(data = snapshot()) {
     ['#links', document.createElement('div')],
     ['#scope-bssid-summary', document.createElement('div')],
     ['#scope-bssid-status', document.createElement('div')],
-    ['#advanced-sensor-config', document.createElement('details')],
-    ['#receiver-list', document.createElement('div')],
+    ['#radio-link-preferences', document.createElement('details')],
+    ['#radio-link-bssid-preference-list', document.createElement('div')],
   ]);
   const context = {
     document,
@@ -437,6 +440,8 @@ function makeRenderer(data = snapshot()) {
   };
   vm.createContext(context);
   vm.runInContext(emitterSource, context);
+  context.renderRadioLinkMatrixWorkspace = () => {};
+  context.renderRadioMethods = () => {};
   context.renderReceiverLevelCsiMeasurements = (panel, current) => {
     if (!(current.sensing_links || []).some(link =>
       link.measurement === 'csi')) return;
@@ -748,13 +753,13 @@ test('receiver-level CSI stays outside AP cards and is not assigned by source or
   assert.equal(allByClass(grid, 'receiver-coverage-card').length, 0);
 });
 
-test('route control links open the existing receiver preference without another toggle', () => {
+test('emitter route link opens the canonical Radio links BSSID preference', () => {
   const {context, elements} = makeRenderer();
   const receiverToggle = context.document.createElement('input');
-  receiverToggle.dataset.bssidRouteToggle = 'true';
+  receiverToggle.dataset.bssidPreferenceControl = 'true';
   receiverToggle.dataset.receiverId = 'Linux receiver';
   receiverToggle.dataset.bssid = freshBssid;
-  elements.get('#receiver-list').appendChild(receiverToggle);
+  elements.get('#radio-link-bssid-preference-list').appendChild(receiverToggle);
   const activations = [];
   context.activateMainTab = name => activations.push(`main:${name}`);
   context.activateSettingsTab = name => activations.push(`settings:${name}`);
@@ -763,15 +768,20 @@ test('route control links open the existing receiver preference without another 
   context.openBssidRouteControls('Linux receiver', freshBssid.toLowerCase());
 
   assert.deepEqual(activations, [
-    'main:settings', 'settings:receivers', 'view:receivers',
+    'main:settings', 'settings:receivers', 'view:radio-links',
   ]);
-  assert.equal(elements.get('#advanced-sensor-config').open, true);
+  assert.equal(elements.get('#radio-link-preferences').open, true);
   assert.equal(context.document.activeElement, receiverToggle);
+  assert.equal(vm.runInContext('radioLinkViewState.receiverId',
+    context), 'Linux receiver');
+  assert.equal(vm.runInContext('radioLinkViewState.emitterId',
+    context), 'ap-example');
 });
 
 test('emitter route rows replace the duplicate flat route list', () => {
   assert.doesNotMatch(html, /id="measurement-list"/);
   assert.match(html, /id="links"/);
-  assert.match(html, /dataset\.bssidRouteToggle='true'/);
+  assert.match(html, /control\.textContent='Edit in Radio links'/);
+  assert.doesNotMatch(html, /dataset\.bssidRouteToggle='true'/);
   assert.match(html, /Receiver reporting is sensor communication evidence/);
 });

@@ -124,6 +124,9 @@ class Element {
   }
 
   matches(selector) {
+    if (!selector.startsWith('.') && !selector.startsWith('[')) {
+      return this.tagName === selector;
+    }
     if (selector.startsWith('.')) {
       return this.classList.contains(selector.slice(1));
     }
@@ -671,6 +674,25 @@ test('receiver-by-emitter model covers one-to-many and many-to-one relationships
   assert.equal(bssidCell(model, 'receiver-empty', 'emitter-one')
     .bssids.every(item => item.route === null), true);
   assert.equal(bssidCell(model, 'receiver-a', 'emitter-empty').bssids.length, 0);
+});
+
+test('route details navigate to the canonical BSSID preference without an inline toggle', () => {
+  const {context, writes} = makeEnvironment();
+  const lastSnap = context.lastSnap;
+  const item = bssidCell(
+    context.radioLinkModel(lastSnap), 'receiver-a', 'emitter-one')
+    .bssids.find(candidate => candidate.route?.measurement === 'rssi');
+  const nodes = context.radioLinkCreateRouteDetails(item, lastSnap, 'rssi');
+  context.radioLinkUpdateRouteDetails(nodes, item, lastSnap, 'rssi');
+
+  assert.equal(nodes.bssidControl.tagName, 'button');
+  assert.equal(nodes.bssidControl.textContent, 'Edit BSSID preference');
+  assert.equal(nodes.bssidControl.hidden, false);
+  assert.equal(nodes.details.querySelectorAll('input').length, 0);
+  nodes.bssidControl.dispatch('click');
+  assert.deepEqual(writes, [[
+    'bssid-navigation', 'receiver-a', item.bssid,
+  ]]);
 });
 
 test('configured, enabled, disabled, admin, preference, and measurement states stay separate', () => {

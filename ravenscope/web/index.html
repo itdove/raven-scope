@@ -224,6 +224,12 @@ body{
   background:#101622;color:var(--blue);font:8px var(--ui);overflow-wrap:anywhere;
   cursor:pointer}
 .radio-link-route-controls{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.radio-link-bssid-preference{display:inline-flex;align-items:center;gap:5px;
+  min-height:28px;max-width:100%;color:var(--dim);font-size:8px;
+  line-height:1.4;overflow-wrap:anywhere}
+.radio-link-bssid-preference input{flex:0 0 auto;width:16px;height:16px;
+  margin:0;accent-color:var(--teal)}
+.radio-link-bssid-preference span{min-width:0;overflow-wrap:anywhere}
 .radio-link-tech-row{display:grid;gap:4px;padding:6px;border:1px solid var(--stroke);
   border-radius:7px;color:var(--faint);font-size:8px;line-height:1.45;
   min-width:0;overflow-wrap:anywhere}
@@ -371,6 +377,9 @@ body{
   color:var(--text);font:11px var(--ui);padding:0 8px}
 .calibration-guidance,.calibration-global,.calibration-pairs-card{margin-bottom:12px}
 .calibration-pair-groups{display:grid;gap:12px}
+.calibration-show-all{display:flex;align-items:center;gap:7px;margin:10px 0;
+  color:var(--muted);font-size:10px}
+.calibration-show-all input{accent-color:var(--teal)}
 .calibration-tech-group{padding:12px;border:1px solid var(--stroke);
   border-radius:11px;background:rgba(255,255,255,.02)}
 .calibration-tech-heading{display:flex;align-items:baseline;justify-content:space-between;
@@ -468,11 +477,15 @@ body{
 .sensor-card-technical>summary::before{content:"＋";font:12px var(--mono);color:var(--teal)}
 .sensor-card-technical[open]>summary::before{content:"−"}
 .sensor-card-technical-body{display:grid;gap:7px;padding:7px 0 2px}
-.sensor-card-technical-body .sensor-advanced-receiver{margin:0}
-.sensor-card-technical-body .sensor-advanced-receiver>strong,
-.sensor-card-technical-body .sensor-advanced-receiver>b{display:none}
 .sensor-card-summary-note{color:var(--faint);font:9px/1.45 var(--mono);
   overflow-wrap:anywhere}
+.sensor-card-route-nav{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.sensor-card-route-nav button{max-width:100%;min-height:28px;padding:4px 8px;
+  border:1px solid var(--stroke-hi);border-radius:7px;background:#101622;
+  color:var(--blue);font:8px var(--ui);text-align:left;overflow-wrap:anywhere;
+  cursor:pointer}
+.sensor-card-route-nav button:focus-visible{outline:2px solid var(--blue);
+  outline-offset:2px}
 .sensor-status-row{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .sensor-status-pill{padding:4px 7px;border:1px solid var(--stroke);
   border-radius:99px;color:var(--dim);font:8px var(--mono);text-transform:uppercase}
@@ -486,58 +499,12 @@ body{
   color:var(--crit);border-color:rgba(255,107,133,.22)}
 .sensor-status-pill.not-selected{color:var(--dim)}
 .sensor-status-reason{margin-top:7px;color:var(--faint);font-size:9px;line-height:1.4}
-.sensor-advanced{margin:12px 0;padding:0 14px 13px}
-.sensor-advanced>summary{display:flex;align-items:center;justify-content:space-between;
-  gap:10px;min-height:48px;cursor:pointer;list-style:none;
-  color:var(--text);font-size:12px;font-weight:600}
-.sensor-advanced>summary::-webkit-details-marker{display:none}
-.sensor-advanced>summary::before{content:"＋";color:var(--teal);font:15px var(--mono)}
-.sensor-advanced[open]>summary::before{content:"−"}
-.sensor-advanced>summary span{margin-right:auto}
-.sensor-advanced>summary small{color:var(--faint);font:9px var(--mono);font-weight:400}
-.sensor-advanced-content{display:grid;
-  grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px}
-.sensor-show-all{grid-column:1/-1;display:flex;align-items:center;gap:7px;
-  color:var(--muted);font-size:10px}
-.sensor-show-all input{accent-color:var(--teal)}
-.sensor-advanced-block{min-width:0}
-.sensor-advanced-block>.eyebrow:not(:first-child){margin-top:14px}
-.sensor-advanced-receiver{display:grid;grid-template-columns:minmax(0,1fr) auto;
-  gap:3px 10px;padding:9px 10px;border:1px solid var(--stroke);
-  border-radius:9px;margin-top:7px}
-.sensor-advanced-receiver strong{font-size:10px}
-.sensor-advanced-receiver small{grid-column:1/-1;color:var(--faint);
-  font:9px var(--mono);line-height:1.5;overflow-wrap:anywhere}
-.sensor-advanced-receiver b{color:var(--dim);font:8px var(--mono);text-transform:uppercase}
+.radio-links-workspace{margin:12px 0;padding:0 14px 13px}
 .identity-reconcile-button{grid-column:1/-1;justify-self:start;min-height:30px;
   padding:0 9px;border:1px solid var(--amber);border-radius:6px;
   background:rgba(255,198,109,.08);color:var(--amber);font:9px var(--mono);
   cursor:pointer}
 .identity-reconcile-button:disabled{opacity:.55;cursor:wait}
-.sensor-link-config-detail{grid-column:1/-1;color:var(--faint);font:9px var(--mono);
-  line-height:1.45}
-.receiver-emitter-pane,.receiver-csi-candidates{grid-column:1/-1;
-  display:grid;gap:6px;margin-top:5px;padding:8px;
-  border:1px solid var(--stroke);border-radius:8px}
-.receiver-emitter-pane>strong,.receiver-csi-candidates>strong{
-  color:var(--dim);font:9px var(--mono)}
-.receiver-emitter-list{display:grid;gap:5px}
-.receiver-emitter-row{display:flex;align-items:center;justify-content:space-between;
-  gap:8px;color:var(--muted);font:9px var(--mono);overflow-wrap:anywhere}
-.receiver-emitter-row input{flex:0 0 auto;width:17px;height:17px;
-  accent-color:var(--teal)}
-.receiver-csi-candidates small{color:var(--faint);font:9px var(--mono);
-  line-height:1.45;overflow-wrap:anywhere}
-.sensor-calibration-grid{display:grid;gap:6px;margin-top:8px}
-.sensor-calibration-row{display:grid;grid-template-columns:minmax(0,1fr) auto;
-  gap:7px;padding:7px 8px;border:1px solid var(--stroke);border-radius:8px}
-.sensor-calibration-row span{min-width:0;color:var(--dim);font-size:9px;
-  overflow-wrap:anywhere}
-.sensor-calibration-row b{color:var(--faint);font:8px var(--mono);
-  text-align:right;text-transform:uppercase}
-.sensor-calibration-row b.calibrated{color:var(--teal)}
-.sensor-calibration-row b.calibrating{color:var(--amber)}
-.sensor-calibration-row b.stale,.sensor-calibration-row b.unavailable{color:var(--crit)}
 .alarm-config{margin:12px 0;padding:14px 16px}
 .alarm-config-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
 .alarm-config-grid{display:grid;
@@ -620,7 +587,6 @@ body{
 .diagnostic-test-controls button:disabled{opacity:.5;cursor:wait}
 .alarm-confirmation-status strong{color:var(--text)}
 .alarm-confirmation-status.error{color:var(--crit)}
-.receiver-list{display:grid;gap:8px;margin:10px 0 14px}
 .bssid-toggle{width:18px;height:18px;accent-color:var(--teal)}
 @media(max-width:700px){
   .alarm-config-grid{grid-template-columns:1fr 1fr}
@@ -632,9 +598,7 @@ body{
   .motion-threshold-actions .alarm-config-save{flex:1 1 100%}
 }
 @media(max-width:700px){
-  .sensor-advanced-content{grid-template-columns:1fr}
   .sensor-measurement-details{grid-template-columns:minmax(0,1fr)}
-  .sensor-advanced>summary small{max-width:48%;text-align:right}
   .calibration-pair-row{grid-template-columns:minmax(0,1fr)}
   .calibration-pair-button{justify-self:start}
   .receiver-workspace-head{align-items:flex-start}
@@ -1529,22 +1493,6 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
             <div class="sensor-card-grid" id="sensor-cards"></div>
           </section>
 
-          <details class="sensor-advanced glass" id="advanced-sensor-config">
-            <summary>
-              <span>Receiver technical configuration</span>
-              <small>Identity · metadata · BSSID preferences · CSI candidates</small>
-            </summary>
-            <div class="sensor-advanced-content">
-              <section class="sensor-advanced-block">
-                <div class="eyebrow">Receiver identity and route details</div>
-                <div class="receiver-list" id="receiver-list"></div>
-                <div class="sensor-routing-note">
-                  CSI remains receiver-level. A matching emitter/channel is a
-                  candidate only and does not identify a CSI-frame source.
-                </div>
-              </section>
-            </div>
-          </details>
         </section>
 
         <section class="receiver-view-panel" id="receiver-view-emitters"
@@ -1558,9 +1506,10 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
               means effective receiver/AP gates pass. Observed means an enabled
               route has a sample; Fresh, eligible, and contributing are separate
               route facts. Expand a BSSID for per-receiver status and source
-              context; its existing preference remains in Receiver technical
-              configuration. CSI stays receiver-level and is not assigned to
-              an AP by source context or channel.
+              context. Receiver/BSSID preferences are edited in Radio links.
+              AP administration is canonical in this emitter view. CSI stays
+              receiver-level and is not assigned to an AP by source context or
+              channel.
             </div>
             <div class="links" id="links"></div>
             <div class="config-error" id="topology-config-error"></div>
@@ -1570,7 +1519,7 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
         <section class="receiver-view-panel" id="receiver-view-radio-links"
           role="tabpanel" aria-labelledby="receiver-view-button-radio-links"
           hidden>
-          <section class="sensor-advanced glass radio-links-workspace"
+          <section class="glass radio-links-workspace"
             id="radio-links-config">
             <div class="eyebrow">Receiver ↔ emitter relationships
               <span class="u">RSSI routes by AP/BSSID · CSI remains receiver-level</span>
@@ -1652,18 +1601,19 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
             <details class="radio-link-preferences" id="radio-link-preferences">
               <summary>Configured sensing links · canonical preferences</summary>
               <div class="sensor-routing-note">
-                These are the existing link controls. Route inspection above
-                does not duplicate them or change receiver/BSSID settings.
+                Sensing-link controls and receiver-specific BSSID preferences
+                are canonical here. Route summaries do not create additional
+                editable copies.
               </div>
-              <label class="sensor-show-all">
-                <input id="sensor-show-all-technologies" type="checkbox">
-                Show all technologies (troubleshooting)
-              </label>
               <div class="radio-method-list" id="radio-method-list"></div>
+              <div class="eyebrow">Receiver-specific BSSID preferences</div>
+              <div class="radio-method-list"
+                id="radio-link-bssid-preference-list"></div>
             </details>
-            <div class="eyebrow">Per-path calibration status
-              <span class="u">receiver · BSSID · technology</span></div>
-            <div class="radio-method-list" id="sensor-calibration-paths"></div>
+            <div class="sensor-routing-note">
+              Pair status and pair/global recalibration actions are in
+              Settings → Calibration.
+            </div>
           </section>
         </section>
       </section>
@@ -1702,6 +1652,10 @@ canvas#radar{position:absolute; inset:0; width:100%; height:100%}
       <div class="card glass calibration-pairs-card">
         <div class="eyebrow">Configured receiver–BSSID pairs
           <span class="u">grouped by technology</span></div>
+        <label class="calibration-show-all">
+          <input id="calibration-show-all-technologies" type="checkbox">
+          Show all technologies (troubleshooting)
+        </label>
         <div class="calibration-pair-note error"
           id="calibration-persistence-errors" role="status" hidden></div>
         <div class="calibration-pair-groups" id="calibration-pair-list"></div>
@@ -5779,17 +5733,8 @@ function receiverEmitterSummary(receiver,links,d){
       route.policy.measurement==='rssi'));
   const parts=[];
   if(rssiConfigured){
-    if(rssiItems.length){
-      const visible=rssiItems.slice(0,4).map(item=>
-        `${item.label} · ${item.bssid}`);
-      if(rssiItems.length>visible.length){
-        visible.push(`+${rssiItems.length-visible.length} more`);
-      }
-      parts.push(`RSSI · ${rssiItems.length} configured BSSID`+
-        `${rssiItems.length===1?'':'s'}: ${visible.join('; ')}`);
-    }else{
-      parts.push('RSSI · no configured BSSID routes');
-    }
+    parts.push(`RSSI · ${rssiItems.length} configured BSSID route`+
+      `${rssiItems.length===1?'':'s'}`);
   }else if(receiverSupportedMeasurements(receiver).includes('rssi')){
     parts.push('RSSI · no sensing link configured');
   }
@@ -5826,8 +5771,7 @@ function updateSensorCardDetails(card,receiver,links,d){
     metadata:receiverMetadataAvailabilitySummary(receiver),
     emitters:receiverEmitterSummary(receiver,links,d),
     sensingLinks:links.length
-      ?`${links.filter(link=>
-        (link.configured_enabled??link.enabled)!==false).length}/${links.length} configured on`
+      ?`${links.length} configured`
       :'None configured'
   };
   card.querySelectorAll('[data-card-detail]').forEach(item=>{
@@ -5840,8 +5784,7 @@ function updateSensorCardDetails(card,receiver,links,d){
   const technical=card.querySelector('[data-card-technical]');
   if(technical){
     const identity=receiver.type==='esp32_csi'
-      ?`Node ${receiver.node_id??'—'} · runtime identity `+
-        `${receiver.identity_status||receiver.identity?.status||'unavailable'}`
+      ?`Node ${receiver.node_id??'—'}`
       :`Interface ${receiver.interface||'—'}`;
     const identityNode=technical.querySelector('[data-card-identity]');
     if(identityNode)identityNode.textContent=`ID ${receiver.id} · ${identity}`;
@@ -5851,12 +5794,100 @@ function updateSensorCardDetails(card,receiver,links,d){
       :'Metadata status is not reported for Linux Wi-Fi capture.';
     const linkNode=technical.querySelector('[data-card-link-summary]');
     if(linkNode)linkNode.textContent=links.length
-      ?links.map(link=>
-        `${link.measurement.toUpperCase()} · `+
-        `${(link.configured_enabled??link.enabled)===false?'configured off':'configured on'} · `+
-        `${link.enabled?'effective':'inactive'}`).join(' · ')
+      ?`${links.length} sensing link preference${links.length===1?'':'s'}; `+
+        'edit in Radio links.'
       :'No sensing links configured.';
+    const bssidRows=configuredBssidInventory(d).filter(item=>
+      item.routes.some(route=>route.policy.receiver===receiver.id&&
+        route.policy.measurement==='rssi'));
+    updateSensorCardRouteNavigation(
+      technical.querySelector('[data-card-bssid-navigation]'),
+      receiver,bssidRows,'bssid',d);
+    updateSensorCardRouteNavigation(
+      technical.querySelector('[data-card-link-navigation]'),
+      receiver,links,'sensing-link',d);
+    const candidateNode=technical.querySelector('[data-card-csi-candidates]');
+    if(candidateNode){
+      const hasCsi=receiverSupportedMeasurements(receiver).includes('csi');
+      candidateNode.hidden=!hasCsi;
+      if(hasCsi){
+        const candidate=csiOnChannelCandidates(d,receiver);
+        candidateNode.textContent=
+          `On-channel emitter candidates · ${
+            candidate.frequency==null?'channel unavailable':
+              frequencyDescription(candidate.frequency)
+          } · ${
+            candidate.items.length
+              ?candidate.items.map(item=>`${item.label} (${item.bssid})`)
+                .join(' · ')
+              :'no configured emitter has matching channel evidence'
+          }. Candidate only; this does not identify a CSI-frame emitter.`;
+      }
+    }
+    const reconcile=technical.querySelector(
+      '[data-card-identity-reconcile]');
+    if(reconcile){
+      const identityState=receiver.identity||{};
+      const available=identityState.reconciliation_available===true&&
+        identityState.reported_node_id!=null;
+      reconcile.hidden=!available;
+      reconcile.disabled=!available||!d.control_enabled||
+        receiverIdentityPending.has(receiver.id);
+      if(available){
+        reconcile.textContent=receiverIdentityPending.has(receiver.id)
+          ?'Reconciling identity…'
+          :`Confirm runtime node ${identityState.reported_node_id}`;
+      }
+    }
   }
+}
+function updateSensorCardRouteNavigation(container,receiver,items,kind,d){
+  if(!container)return;
+  const available=d.topology_config_editable===true;
+  const key=JSON.stringify([
+    available,receiver.id,kind,
+    items.map(item=>kind==='bssid'
+      ?[item.bssid,item.label]
+      :[item.id,item.measurement]),
+  ]);
+  if(container.dataset.navigationKey===key)return;
+  if(typeof document!=='undefined'&&container.contains(document.activeElement)){
+    return;
+  }
+  container.dataset.navigationKey=key;
+  container.textContent='';
+  if(!available){
+    container.textContent='Navigation to editable preferences needs a topology configuration.';
+    return;
+  }
+  if(!items.length){
+    container.textContent=kind==='bssid'
+      ?'No receiver-specific BSSID preferences are configured.'
+      :'No sensing-link preferences are configured.';
+    return;
+  }
+  items.forEach(item=>{
+    const button=document.createElement('button');
+    button.type='button';
+    if(kind==='bssid'){
+      const bssid=String(item.bssid||'').toUpperCase();
+      button.dataset.cardBssidNavigation=bssid;
+      button.textContent=`Edit ${item.label||'BSSID'} · ${bssid} in Radio links`;
+      button.setAttribute('aria-label',
+        `Edit ${item.label||'BSSID'} ${bssid} for ${receiver.name||receiver.id} in Radio links`);
+      button.addEventListener('click',()=>openBssidRouteControls(
+        receiver.id,bssid));
+    }else{
+      button.dataset.cardSensingLinkNavigation=item.id;
+      button.textContent=
+        `Edit ${String(item.measurement||'').toUpperCase()} sensing link in Radio links`;
+      button.setAttribute('aria-label',
+        `Edit ${String(item.measurement||'').toUpperCase()} sensing link for `+
+        `${receiver.name||receiver.id} in Radio links`);
+      button.addEventListener('click',()=>openSensingLinkControl(item.id));
+    }
+    container.appendChild(button);
+  });
 }
 function updateSensorCardTelemetry(sensorCards,receivers,links,d){
   const receiverById=new Map(receivers.map(receiver=>[receiver.id,receiver]));
@@ -5974,8 +6005,8 @@ function renderSensorCard(receiver,links,d,authorizedCount){
   addDetail('Configured location','location');
   addDetail('Communication','communication');
   addDetail('Metadata availability','metadata');
-  addDetail('Monitored emitters / BSSIDs','emitters',true);
-  addDetail('Sensing links','sensingLinks');
+  addDetail('Configured radio paths','emitters',true);
+  addDetail('Configured sensing links','sensingLinks');
   card.appendChild(info);
 
   const measurementList=document.createElement('div');
@@ -6001,11 +6032,36 @@ function renderSensorCard(receiver,links,d,authorizedCount){
     row.setAttribute(attribute,'true');
     technicalBody.appendChild(row);
   });
+  const bssidNavigation=document.createElement('div');
+  bssidNavigation.className='sensor-card-route-nav';
+  bssidNavigation.dataset.cardBssidNavigation='true';
+  technicalBody.appendChild(bssidNavigation);
+  const linkNavigation=document.createElement('div');
+  linkNavigation.className='sensor-card-route-nav';
+  linkNavigation.dataset.cardLinkNavigation='true';
+  technicalBody.appendChild(linkNavigation);
+  const candidateNode=document.createElement('div');
+  candidateNode.className='sensor-card-summary-note';
+  candidateNode.dataset.cardCsiCandidates='true';
+  technicalBody.appendChild(candidateNode);
+  const reconcile=document.createElement('button');
+  reconcile.type='button';
+  reconcile.className='identity-reconcile-button';
+  reconcile.dataset.cardIdentityReconcile='true';
+  reconcile.hidden=true;
+  reconcile.addEventListener('click',()=>{
+    const latest=lastSnap?.receivers?.find(item=>item.id===receiver.id);
+    const identity=latest?.identity||{};
+    if(identity.reconciliation_available&&identity.reported_node_id!=null){
+      reconcileReceiverIdentity(receiver.id,Number(identity.reported_node_id));
+    }
+  });
+  technicalBody.appendChild(reconcile);
   const detailNote=document.createElement('div');
   detailNote.className='sensor-card-summary-note';
   detailNote.textContent=
-    'Per-BSSID preferences and CSI on-channel candidates are listed under Receiver technical configuration. '+
-    'Sensing-link controls are in the Radio links view.';
+    'Receiver administration, RSSI/CSI preferences, and the CSI algorithm are canonical here. '+
+    'Sensing-link and receiver/BSSID preferences are edited in Radio links.';
   technicalBody.appendChild(detailNote);
   technical.append(technicalSummary,technicalBody);
   card.appendChild(technical);
@@ -6092,239 +6148,6 @@ function receiverMetadataSummary(receiver){
     (metadata.runtime_node_id==null?'':` · reported runtime node ${metadata.runtime_node_id}`)+
     transition+error;
 }
-function receiverDetailsStructureKey(receivers,links,d){
-  return JSON.stringify({
-    receivers:receivers.map(receiver=>[
-      receiver.id,receiver.name,receiver.type,receiver.location,
-      receiver.enabled,receiver.sensing_mode,receiver.csi_algorithm,
-      receiver.identity_status,receiver.reported_node_id,
-      receiverIdentityPending.has(receiver.id)
-    ]),
-    links:links.map(link=>[
-      link.id,link.receiver,link.measurement,link.configured_enabled,
-      link.enabled,link.receiver_enabled
-    ]),
-    disabled:d.disabled_bssids_by_receiver||{},
-    aps:(d.access_points||[]).map(ap=>[
-      ap.id,ap.administrative_enabled,ap.administrative_error
-    ]),
-    controls:!!d.control_enabled
-  });
-}
-function updateReceiverMetadataLines(receiverList,receivers){
-  const byId=new Map(receivers.map(receiver=>[receiver.id,receiver]));
-  receiverList.querySelectorAll('[data-receiver-metadata]').forEach(line=>{
-    const receiver=byId.get(line.dataset.receiverMetadata);
-    if(receiver)line.textContent=receiverMetadataSummary(receiver);
-  });
-}
-function renderReceiverDetails(receiverList,receivers,links,d,authorizedCount){
-  receiverList.innerHTML='';
-  receiverList.dataset.structureKey=
-    receiverDetailsStructureKey(receivers,links,d);
-  if(!receivers.length){
-    receiverList.innerHTML='<div class="activity-empty">No receivers are configured.</div>';
-    return;
-  }
-  const disabledByReceiver=d.disabled_bssids_by_receiver||{};
-  const inventory=configuredBssidInventory(d);
-  receivers.forEach(receiver=>{
-    const receiverLinks=links.filter(link=>link.receiver===receiver.id);
-    const row=document.createElement('div');
-    row.className='sensor-advanced-receiver';
-    const title=document.createElement('strong');
-    title.textContent=receiver.name||receiver.id;
-    const enabled=document.createElement('b');
-    enabled.textContent=receiver.enabled===false?'disabled':'enabled';
-    const details=document.createElement('small');
-    details.textContent=
-      `ID ${receiver.id} · ${receiver.type} · ${receiver.location||'location not set'} · `+
-      (receiver.type==='esp32_csi'
-        ?(receiver.identity_status==='bound'||
-          receiver.identity_status==='legacy_configured'
-            ?`Runtime node ${receiver.node_id??'—'} · ${receiver.identity_status}`
-            :`Runtime identity ${receiver.identity_status||'unavailable'}`)
-        :`Interface ${receiver.interface||'—'}`)+
-      ` · ${receiverLinks.length} sensing link${receiverLinks.length===1?'':'s'}`;
-    row.append(title,enabled,details);
-    if(receiver.type==='esp32_csi'){
-      const metadata=document.createElement('small');
-      metadata.className='receiver-metadata-line';
-      metadata.dataset.receiverMetadata=receiver.id;
-      metadata.textContent=receiverMetadataSummary(receiver);
-      row.appendChild(metadata);
-      const identity=receiver.identity||{};
-      if(identity.reconciliation_available&&identity.reported_node_id!=null){
-        const reconcile=document.createElement('button');
-        reconcile.type='button';
-        reconcile.className='identity-reconcile-button';
-        reconcile.textContent=receiverIdentityPending.has(receiver.id)
-          ?'Reconciling identity…'
-          :`Confirm runtime node ${identity.reported_node_id}`;
-        reconcile.disabled=!d.control_enabled||
-          receiverIdentityPending.has(receiver.id);
-        reconcile.addEventListener('click',()=>reconcileReceiverIdentity(
-          receiver.id,Number(identity.reported_node_id)));
-        row.appendChild(reconcile);
-      }
-    }
-    receiverLinks.forEach(link=>{
-      const path=document.createElement('div');
-      path.className='sensor-link-config-detail';
-      path.textContent=
-        `${link.measurement.toUpperCase()} · ${(link.configured_enabled??link.enabled)===false?'link disabled':'link configured'} · `+
-        `${link.enabled?'effective':'inactive'} · `+
-        (link.measurement==='csi'
-          ?'ADR-018 receiver-level; emitter identity is not present in frames'
-          :`${link.configured_transmitter_count??authorizedCount} authorized BSSIDs`);
-      row.appendChild(path);
-      if(link.measurement==='rssi'){
-        const emitterPane=document.createElement('div');
-        emitterPane.className='receiver-emitter-pane';
-        const heading=document.createElement('strong');
-        heading.textContent='Emitters measured by this RSSI receiver';
-        emitterPane.appendChild(heading);
-        const emitterList=document.createElement('div');
-        emitterList.className='receiver-emitter-list';
-        const disabled=new Set((disabledByReceiver[receiver.id]||[]).map(value=>
-          String(value).toUpperCase()));
-        inventory.forEach(item=>{
-          const emitterRoute=item.routes.find(route=>
-            route.policy.receiver===receiver.id&&
-            route.policy.measurement==='rssi');
-          if(!emitterRoute)return;
-          const emitter=document.createElement('div');
-          emitter.className='receiver-emitter-row';
-          const identity=document.createElement('span');
-          identity.textContent=`${item.label} · ${item.bssid}`;
-          const toggle=document.createElement('input');
-          toggle.type='checkbox';
-          toggle.checked=!disabled.has(item.bssid);
-          toggle.dataset.bssidRouteToggle='true';
-          toggle.dataset.receiverId=receiver.id;
-          toggle.dataset.bssid=item.bssid;
-          const pendingKey=`${receiver.id}|${item.bssid}`;
-          toggle.disabled=!d.control_enabled||
-            bssidTogglePending.has(pendingKey);
-          toggle.setAttribute('aria-label',
-            `${toggle.checked?'Disable':'Enable'} ${item.bssid} for ${receiver.name||receiver.id}`);
-          toggle.addEventListener('change',()=>saveBssidEnabled(
-            receiver.id,item.bssid,toggle.checked));
-          emitter.append(identity,toggle);
-          emitterList.appendChild(emitter);
-        });
-        if(!emitterList.children.length){
-          emitterList.textContent='No configured emitter BSSIDs.';
-        }
-        emitterPane.appendChild(emitterList);
-        row.appendChild(emitterPane);
-      }else if(link.measurement==='csi'){
-        const candidatePane=document.createElement('div');
-        candidatePane.className='receiver-csi-candidates';
-        const channel=csiOnChannelCandidates(d,receiver);
-        const heading=document.createElement('strong');
-        heading.textContent=channel.frequency==null
-          ?'On-channel emitter candidates · channel unavailable'
-          :`On-channel emitter candidates · ${frequencyDescription(channel.frequency)}`;
-        const list=document.createElement('small');
-        list.textContent=channel.items.length
-          ?channel.items.map(item=>`${item.label} (${item.bssid})`).join(' · ')
-          :'No configured emitter has matching channel evidence.';
-        candidatePane.append(heading,list);
-        const note=document.createElement('small');
-        note.textContent='Candidate only: channel matching does not identify a CSI-frame emitter. Use the receiver switch to disable CSI.';
-        candidatePane.appendChild(note);
-        row.appendChild(candidatePane);
-      }
-    });
-    receiverList.appendChild(row);
-  });
-}
-function renderSensorCalibrationPaths(panel,d,technologies){
-  panel.innerHTML='';
-  if(!d.topology_config_editable){
-    panel.innerHTML='<div class="activity-empty">Path calibration status needs a topology configuration.</div>';
-    return;
-  }
-  const paths=configuredBssidInventory(d).flatMap(item=>
-    item.routes.filter(route=>technologies.includes(route.policy.measurement))
-      .map(route=>({item,route}))
-  );
-  const receiverPaths=(d.sensing_links||[]).filter(link=>
-    link.measurement==='csi');
-  if(!paths.length&&!receiverPaths.length){
-    panel.innerHTML='<div class="activity-empty">No receiver–BSSID paths are configured.</div>';
-    return;
-  }
-  const calibrationPaths=new Map((d.calibration_paths||[]).map(path=>[
-    calibrationPairKey(path.receiver_id,path.bssid,path.measurement),path
-  ]));
-  paths.forEach(({item,route})=>{
-    const row=document.createElement('div');
-    row.className='sensor-calibration-row';
-    const label=document.createElement('span');
-    label.textContent=
-      `${route.policy.receiver_name||route.policy.receiver} · `+
-      `${String(route.policy.measurement).toUpperCase()} · ${item.label}`;
-    const status=document.createElement('b');
-    const measurement=route.measurement;
-    const stored=calibrationPaths.get(calibrationPairKey(
-      route.policy.receiver,item.bssid,route.policy.measurement));
-    const calibrationStatus=measurement?.calibrated
-      ?`calibrated · ${measurement.freshness||route.status}`
-      :stored?.calibrated
-        ?route.status==='disabled'?'stored · paused':'stored · waiting for sample'
-        :measurement?.connected?'calibrating':
-          route.status.replace(/-/g,' ');
-    status.className=measurement?.calibrated?'calibrated':
-      stored?.calibrated?'calibrating':
-        measurement?.connected?'calibrating':route.status;
-    status.textContent=calibrationStatus;
-    row.append(label,status);
-    panel.appendChild(row);
-  });
-  receiverPaths.forEach(link=>{
-    const receiver=(d.receivers||[]).find(item=>item.id===link.receiver)||{};
-    const receiverMode=receiver.sensing_mode||'csi';
-    const sourceBssid=link.monitored_source_bssid||null;
-    const source=link.monitored_source||{};
-    const transitionPending=link.source_transition_pending===true;
-    [receiverMode].filter(measurement=>technologies.includes(measurement))
-       .forEach(measurement=>{
-    const current=transitionPending?null:(d.sensing_measurements||[]).find(row=>
-      row.receiver_id===link.receiver&&row.signal_type===measurement&&
-      String(row.bssid||'').toUpperCase()===String(sourceBssid||'').toUpperCase());
-    const stored=transitionPending?null:calibrationPaths.get(
-      calibrationPairKey(link.receiver,sourceBssid,measurement));
-    const row=document.createElement('div');
-    row.className='sensor-calibration-row';
-    const label=document.createElement('span');
-    label.textContent=transitionPending
-      ?`${link.receiver_name||link.receiver} · ${measurement.toUpperCase()} · `+
-        `source transition pending; attribution withheld · `+
-        `ch ${link.radio_channel??'unknown'}`
-      :sourceBssid
-      ?`${link.receiver_name||link.receiver} → effective source `+
-        `${source.resolution==='known'?source.ap_name||sourceBssid:'unresolved AP'} · `+
-        `${sourceBssid} · ch ${link.radio_channel??'unknown'} · ${measurement.toUpperCase()}`
-      :`${link.receiver_name||link.receiver} · ${measurement.toUpperCase()} · `+
-        `${source.resolution==='unfiltered'?'unfiltered':'receiver-level; source unknown'} · `+
-        `ch ${link.radio_channel??'unknown'}`;
-    const status=document.createElement('b');
-    const pathLabel=sourceBssid?'effective radio link':'receiver-level';
-    status.textContent=transitionPending?'source transition pending':
-      current?.calibrated?`calibrated · ${pathLabel}`:
-      stored?.calibrated?`stored · ${pathLabel}`:
-        current?.connected?'calibrating':'not calibrated';
-    status.className=transitionPending?'unavailable':
-      current?.calibrated?'calibrated':
-      stored?.calibrated?'calibrating':
-        current?.connected?'calibrating':'unavailable';
-    row.append(label,status);
-    panel.appendChild(row);
-    });
-  });
-}
 function sensingLinkDescription(link,authorizedCount){
   if(link.source_transition_pending){
     const channel=link.radio_channel==null?'channel unknown':
@@ -6364,13 +6187,109 @@ function updateSensingLinkDetailLines(list,links,authorizedCount){
     if(link)detail.textContent=sensingLinkDescription(link,authorizedCount);
   });
 }
+function renderReceiverBssidPreferences(panel,d,inventory){
+  if(!panel)return;
+  if(panel.addEventListener&&panel.dataset.focusRefreshBound!=='true'){
+    panel.addEventListener('focusout',()=>{
+      requestAnimationFrame(()=>{
+        if(!panel.contains(document.activeElement)&&lastSnap){
+          panel.dataset.structureKey='';
+          sensingLinksRenderKey='';
+          renderRadioMethods(lastSnap);
+        }
+      });
+    });
+    panel.dataset.focusRefreshBound='true';
+  }
+  const entries=new Map();
+  inventory.forEach(item=>{
+    item.routes.forEach(route=>{
+      const receiverId=route.policy.receiver;
+      if(!receiverId||route.policy.measurement!=='rssi')return;
+      const key=`${receiverId}|${item.bssid}`;
+      if(entries.has(key))return;
+      const disabled=(d.disabled_bssids_by_receiver?.[receiverId]||[])
+        .some(value=>String(value).toUpperCase()===item.bssid);
+      entries.set(key,{
+        key,receiverId,
+        receiverName:route.policy.receiver_name||receiverId,
+        bssid:item.bssid,label:item.label,
+        enabled:route.policy.bssid_enabled!==false&&!disabled,
+      });
+    });
+  });
+  const ordered=[...entries.values()].sort((a,b)=>
+    a.receiverName.localeCompare(b.receiverName)||
+    a.bssid.localeCompare(b.bssid));
+  const structureKey=JSON.stringify([
+    d.topology_config_editable===true,
+    ordered.map(item=>[item.key,item.receiverName,item.label]),
+  ]);
+  if(panel.dataset.structureKey!==structureKey){
+    if(typeof document!=='undefined'&&panel.contains(document.activeElement)){
+      // Keep the focused canonical control in place until focus leaves it.
+    }else{
+      panel.dataset.structureKey=structureKey;
+      panel._bssidPreferenceNodes=new Map();
+      panel.innerHTML='';
+      if(d.topology_config_editable!==true){
+        panel.innerHTML='<div class="activity-empty">BSSID preferences need a topology configuration.</div>';
+      }else if(!ordered.length){
+        panel.innerHTML='<div class="activity-empty">No receiver-specific BSSID preferences are configured.</div>';
+      }else{
+        ordered.forEach(item=>{
+          const row=document.createElement('div');
+          row.className='radio-method-row';
+          const ident=document.createElement('div');
+          ident.className='radio-method-ident';
+          ident.textContent=
+            `${item.receiverName} → ${item.label} · ${item.bssid}`;
+          const detail=document.createElement('small');
+          detail.textContent=
+            'Receiver-specific BSSID preference; receiver, AP, technology, and sensing-link states remain independent.';
+          ident.appendChild(detail);
+          const controls=document.createElement('div');
+          controls.className='radio-method-controls';
+          const label=document.createElement('label');
+          label.className='radio-link-bssid-preference';
+          const toggle=document.createElement('input');
+          toggle.type='checkbox';
+          toggle.dataset.bssidPreferenceControl='true';
+          toggle.dataset.receiverId=item.receiverId;
+          toggle.dataset.bssid=item.bssid;
+          const state=document.createElement('span');
+          label.append(toggle,state);
+          toggle.addEventListener('change',()=>saveBssidEnabled(
+            item.receiverId,item.bssid,toggle.checked));
+          controls.appendChild(label);
+          row.append(ident,controls);
+          panel.appendChild(row);
+          panel._bssidPreferenceNodes.set(item.key,{toggle,state});
+        });
+      }
+    }
+  }
+  const nodes=panel._bssidPreferenceNodes||new Map();
+  ordered.forEach(item=>{
+    const current=nodes.get(item.key);
+    if(!current)return;
+    const pending=bssidTogglePending.has(item.key);
+    if(typeof document==='undefined'||document.activeElement!==current.toggle){
+      current.toggle.checked=item.enabled;
+    }
+    current.toggle.disabled=d.topology_config_editable!==true||
+      !d.control_enabled||pending;
+    current.toggle.setAttribute('aria-label',
+      `${item.enabled?'Disable':'Enable'} ${item.bssid} for ${item.receiverName}`);
+    current.state.textContent=pending?'Updating…':
+      `BSSID sensing ${item.enabled?'enabled':'disabled'}`;
+  });
+}
 function renderRadioMethods(d){
   if(typeof renderRadioLinkMatrixWorkspace==='function'){
     renderRadioLinkMatrixWorkspace(d);
   }
   const allLinks=d.sensing_links||[];
-  const showAll=$('#sensor-show-all-technologies')?.checked===true;
-  const technologies=showAll?['rssi','csi']:monitoringTechnologies(d);
   const links=allLinks;
   const receivers=d.receivers||[];
   const visibleReceivers=receivers;
@@ -6378,8 +6297,7 @@ function renderRadioMethods(d){
   const authorizedCount=configuredTransmitterCount(d);
   const sensorCards=$('#sensor-cards');
   const list=$('#radio-method-list');
-  const receiverList=$('#receiver-list');
-  const calibrationList=$('#sensor-calibration-paths');
+  const bssidPreferenceList=$('#radio-link-bssid-preference-list');
   if(list.addEventListener&&list.dataset.focusRefreshBound!=='true'){
     list.addEventListener('focusout',()=>{
       requestAnimationFrame(()=>{
@@ -6410,6 +6328,7 @@ function renderRadioMethods(d){
   ]);
   const renderKey=JSON.stringify({
     editable:!!d.topology_config_editable,
+    controls:!!d.control_enabled,
     links,receivers,bssids:bssids.map(item=>[
       item.bssid,item.label,item.enabled,
       item.routes.map(route=>[
@@ -6417,23 +6336,21 @@ function renderRadioMethods(d){
         route.measurement?.calibrated,route.measurement?.freshness
       ])
     ]),
-    calibrationPaths:d.calibration_paths,
     disabledBssidsByReceiver:d.disabled_bssids_by_receiver,
     accessPoints:(d.access_points||[]).map(ap=>[
       ap.id,ap.administrative_enabled,ap.administrative_error
     ]),
     health:d.sensor_health,
     diagnostics:d.technology_diagnostics,
-    mode:[d.configured_sensing_mode,d.active_technology,d.mode_status,
-      technologies,showAll],
+    mode:[d.configured_sensing_mode,d.active_technology,d.mode_status],
     measurementState,
     pending:[...sensingLinkPending].sort(),
     receiverPending:[...receiverPending].sort(),
+    receiverIdentityPending:[...receiverIdentityPending].sort(),
     receiverMeasurementPending:[...receiverMeasurementPending].sort(),
     csiAlgorithmPending:[...csiAlgorithmPending].sort(),
     bssidPending:[...bssidTogglePending].sort(),
     accessPointPending:[...accessPointPending].sort(),
-    pairRecalibrationPending:[...calibrationPairPending].sort(),
     error:sensingLinkError+'|'+receiverError+'|'+
       accessPointError+'|'+bssidToggleError+'|'+
       JSON.stringify(d.configuration_errors||{})
@@ -6454,9 +6371,7 @@ function renderRadioMethods(d){
         list.innerHTML='<div class="activity-empty">Sensing-link controls need a topology configuration.</div>';
       }
     }
-    receiverList.dataset.structureKey='';
-    receiverList.innerHTML='<div class="activity-empty">Receiver details need a topology configuration.</div>';
-    calibrationList.innerHTML='<div class="activity-empty">Path calibration status needs a topology configuration.</div>';
+    renderReceiverBssidPreferences(bssidPreferenceList,d,bssids);
     return;
   }
   if(!receivers.length){
@@ -6479,21 +6394,13 @@ function renderRadioMethods(d){
     existing.forEach(card=>card.remove());
     updateSensorCardTelemetry(sensorCards,visibleReceivers,allLinks,d);
   }
-  const detailsKey=receiverDetailsStructureKey(receivers,allLinks,d);
-  if(receiverList.dataset.structureKey!==detailsKey){
-    renderReceiverDetails(receiverList,receivers,allLinks,d,authorizedCount);
-  }else{
-    updateReceiverMetadataLines(receiverList,receivers);
-  }
-  renderSensorCalibrationPaths(calibrationList,d,technologies);
+  renderReceiverBssidPreferences(bssidPreferenceList,d,bssids);
   updateSensingLinkDetailLines(list,links,authorizedCount);
   if(!links.length){
     if(rebuildMethodList){
       if(!preserveMethodList){
         list.dataset.structureKey=methodListKey;
-        list.innerHTML=technologies.length
-          ?'<div class="activity-empty">No sensing links are configured for the selected technology.</div>'
-          :'<div class="activity-empty">No active technology; no sensing paths are shown.</div>';
+        list.innerHTML='<div class="activity-empty">No sensing links are configured.</div>';
       }
     }
     return;
@@ -6538,9 +6445,6 @@ $('#sensor-cards').addEventListener('focusout',()=>{
       renderRadioMethods(lastSnap);
     }
   });
-});
-$('#sensor-show-all-technologies').addEventListener('change',()=>{
-  if(lastSnap)renderRadioMethods(lastSnap);
 });
 const bssidStatusText={
   live:'Fresh',
@@ -6860,7 +6764,8 @@ function renderCalibrationPairs(d){
   const receivers=new Map((d.receivers||[]).map(receiver=>
     [receiver.id,receiver]));
   const measurements=d.sensing_measurements||[];
-  const technologies=monitoringTechnologies(d);
+  const showAll=$('#calibration-show-all-technologies')?.checked===true;
+  const technologies=showAll?['rssi','csi']:monitoringTechnologies(d);
   const calibrations=new Map((d.calibration_paths||[]).map(path=>[
     calibrationPairKey(path.receiver_id,path.bssid,path.measurement),path
   ]));
@@ -7139,6 +7044,10 @@ function renderCalibrationPairs(d){
     panel.appendChild(group);
   });
 }
+$('#calibration-show-all-technologies')?.addEventListener('change',()=>{
+  calibrationPairsRenderKey='';
+  if(lastSnap)renderCalibrationPairs(lastSnap);
+});
 function calibrationMeta(text){
   const item=document.createElement('span');
   item.textContent=text;
@@ -7323,15 +7232,25 @@ function rssiLinkForBssid(d,item){
 function openBssidRouteControls(receiverId,bssid){
   activateMainTab('settings');
   activateSettingsTab('receivers');
-  activateReceiverView('receivers');
-  const advanced=$('#advanced-sensor-config');
-  if(advanced)advanced.open=true;
+  activateReceiverView('radio-links');
+  const normalized=String(bssid||'').toUpperCase();
+  const accessPoint=(lastSnap?.access_points||[]).find(ap=>
+    (ap.bssids||[]).some(value=>
+      String(value||'').toUpperCase()===normalized));
+  radioLinkViewState.receiverId=receiverId||'';
+  radioLinkViewState.emitterId=accessPoint?.id||'';
+  radioLinkViewState.scope='configured';
+  radioLinkViewState.technology='rssi';
+  radioLinkViewState.state='all';
   requestAnimationFrame(()=>{
-    const receiverList=$('#receiver-list');
-    const target=[...receiverList.querySelectorAll(
-      '[data-bssid-route-toggle]')].find(toggle=>
+    if(lastSnap)renderRadioMethods(lastSnap);
+    const disclosure=$('#radio-link-preferences');
+    if(disclosure)disclosure.open=true;
+    const list=$('#radio-link-bssid-preference-list');
+    const target=[...(list?.querySelectorAll(
+      '[data-bssid-preference-control]')||[])].find(toggle=>
         toggle.dataset.receiverId===receiverId&&
-        toggle.dataset.bssid===String(bssid).toUpperCase());
+        toggle.dataset.bssid===normalized);
     if(target){
       target.scrollIntoView?.({block:'center'});
       target.focus?.();
@@ -7514,7 +7433,7 @@ function renderBssidStatuses(d){
             const control=document.createElement('button');
             control.type='button';
             control.className='bssid-route-control';
-            control.textContent='Open receiver BSSID control';
+            control.textContent='Edit in Radio links';
             control.setAttribute('aria-label',
               `Open ${item.bssid} preference for `+
               `${route.policy.receiver_name||route.policy.receiver}`);
@@ -8270,13 +8189,13 @@ function radioLinkCreateRouteDetails(item,d,kind){
   const linkControl=document.createElement('button');
   linkControl.type='button';
   linkControl.className='radio-link-route-control';
-  linkControl.textContent='Open sensing-link preference';
+  linkControl.textContent='Edit sensing-link preference';
   linkControl.addEventListener('click',()=>openSensingLinkControl(
     details._radioLinkItem?.link?.id));
   const bssidControl=document.createElement('button');
   bssidControl.type='button';
   bssidControl.className='radio-link-route-control';
-  bssidControl.textContent='Open receiver BSSID preference';
+  bssidControl.textContent='Edit BSSID preference';
   bssidControl.addEventListener('click',()=>openBssidRouteControls(
     details._radioLinkItem?.receiver?.id,
     details._radioLinkItem?.bssid));
@@ -8332,8 +8251,8 @@ function radioLinkUpdateRouteDetails(nodes,item,d,kind){
   }
   nodes.linkControl.hidden=!item.link?.id;
   nodes.linkControl.disabled=!item.link?.id;
-  nodes.bssidControl.hidden=kind==='csi'||!item.route||
-    d.topology_config_editable!==true;
+  nodes.bssidControl.hidden=kind==='csi'||item.measurement!=='rssi'||
+    !item.route||item.bssid==null||d.topology_config_editable!==true;
   nodes.bssidControl.disabled=nodes.bssidControl.hidden;
 }
 function radioLinkEnsureRouteDetails(container,items,d,kind,filters){
@@ -8681,6 +8600,18 @@ function radioLinkSyncExpandedState(root){
 }
 function openSensingLinkControl(linkId){
   if(!linkId)return;
+  const link=(lastSnap?.sensing_links||[]).find(item=>item.id===linkId);
+  activateMainTab('settings');
+  activateSettingsTab('receivers');
+  activateReceiverView('radio-links');
+  if(link){
+    radioLinkViewState.receiverId=link.receiver||'';
+    radioLinkViewState.emitterId='';
+    radioLinkViewState.scope='configured';
+    radioLinkViewState.technology='all';
+    radioLinkViewState.state='all';
+    if(lastSnap)renderRadioMethods(lastSnap);
+  }
   const disclosure=$('#radio-link-preferences');
   const list=$('#radio-method-list');
   if(!disclosure||!list)return;

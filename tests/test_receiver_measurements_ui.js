@@ -239,7 +239,7 @@ test('receiver cards expose only API-supported measurements and do not follow gl
   assert.match(receiverCardDetailsSource, /receiverSupportedMeasurements\(receiver\)/);
   assert.match(receiverCardSource, /createElement\('details'\)/);
   assert.match(receiverCardSource, /Technical details/);
-  assert.match(receiverCardSource, /Monitored emitters \/ BSSIDs/);
+  assert.match(receiverCardSource, /Configured radio paths/);
   assert.doesNotMatch(receiverCardSource, /configured_sensing_mode|sensing_mode/);
   assert.doesNotMatch(measurementPanelSource, /receiver-mode/);
 });

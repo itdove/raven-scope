@@ -83,6 +83,17 @@ test('radio links use a fixed desktop matrix and a no-scroll receiver list below
   assert.doesNotMatch(rule('.radio-link-matrix-wrap'), /overflow-x:\s*auto/);
 });
 
+test('canonical BSSID preferences wrap and remain touch-sized at narrow widths', () => {
+  assert.match(rule('.radio-method-row'),
+    /grid-template-columns:\s*minmax\(0,1fr\)\s+auto/);
+  assert.match(rule('.radio-link-bssid-preference'), /max-width:\s*100%/);
+  assert.match(rule('.radio-link-bssid-preference'), /overflow-wrap:\s*anywhere/);
+  assert.match(rule('.radio-link-bssid-preference input'), /width:\s*16px/);
+  assert.match(
+    rule('.radio-method-controls select,.radio-method-controls input,.radio-method-controls button'),
+    /min-height:\s*36px/);
+});
+
 test('canvas charts stay within their responsive graph containers', () => {
   assert.match(rule('canvas#wf'), /width:\s*100%/);
   assert.match(rule('canvas#wf'), /max-width:\s*100%/);

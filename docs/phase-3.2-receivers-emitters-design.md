@@ -11,8 +11,9 @@ after automated and isolated Firefox checks. It is not deployed. The accepted
 scope has no emitter-card content overflow at 390px; the existing Settings
 `.tab-nav` may scroll horizontally and is a separate follow-up, not a blocker
 or a change in this phase. Phase 3.2.4 is implemented locally and is pending
-user review; it is not accepted or deployed. Phases 3.2.5–3.2.6 and Phases
-3.3–3.4 have not started. See the acceptance and validation record in
+user review; it is not accepted or deployed. Phase 3.2.5 is implemented locally
+and pending review; it is not accepted or deployed. Phases 3.2.6 and 3.3–3.4
+have not started. See the acceptance and validation record in
 [`ui-ux-roadmap.md`](ui-ux-roadmap.md).
 
 **Scope:** Reorganize information inside **Settings → Receivers & Emitters**
@@ -752,7 +753,8 @@ implementation and review gate are recorded next.
 ### 3.2.4 — Radio-link matrix and responsive list
 
 **Status:** Published via merged [PR #9](https://github.com/itdove/raven-scope/pull/9);
-it is not deployed. Phase 3.2.5 remains unstarted.
+it is not deployed. Phase 3.2.5 is separately implemented locally as described
+below.
 
 The Radio links view now uses a desktop receiver/AP relationship matrix and a
 grouped receiver/AP list at smaller widths or when AP columns do not fit. The
@@ -824,10 +826,53 @@ Publication does not authorize deployment.
 
 ### 3.2.5 — Control migration and redundancy removal
 
-Move each editable setting to its approved canonical view; replace old
-duplicate presentations with links/read-only summaries only after parity tests
-prove all data, actions, errors, and disclosures remain available. Calibration
-actions stay in Settings → Calibration. Stop for review before 3.2.6.
+**Status:** Implemented locally on `phase-3.2.5-control-migration`; pending
+isolated validation and user review. It is not accepted, deployed, or published.
+Stop after the local implementation/validation record; Phase 3.2.6 has not
+started.
+
+**Canonical owners**
+
+- **Receivers:** receiver administration, supported RSSI/CSI measurement
+  preferences, and CSI algorithm. Receiver-card technical details retain
+  identity, metadata, route summaries, CSI candidate context, and
+  API-authorized identity reconciliation. BSSID and sensing-link navigation
+  actions lead to Radio links instead of creating editable copies.
+- **Radio links:** sensing-link preferences and one receiver-specific BSSID
+  preference per receiver/BSSID. Both responsive route presentations link to
+  these controls; they do not embed BSSID preference switches. The shared
+  BSSID list remains receiver-specific and keeps receiver, emitter, technology,
+  and sensing-link gates independent.
+- **Emitters:** AP administration remains the existing canonical control.
+  BSSID route details retain per-receiver route identity/status and navigate to
+  the canonical Radio links preference.
+- **Calibration:** pair/global recalibration actions and per-path calibration
+  status remain in this view. The all-technologies troubleshooting filter was
+  moved here from Radio links so it still exposes both technology groups
+  without changing settings.
+
+The legacy receiver-technical panel is removed after its unique details and
+actions move into receiver cards. Duplicate Radio links calibration-status
+rendering is removed after the Calibration pair list retains per-path status.
+Existing API endpoints, shared authorization, pending state, visible errors,
+and write payload ownership are preserved. No backend semantics, sensing,
+calibration/history behavior, topology, firmware, ADR-018, Home-Guardian, Phase
+3.3, or CSI UDP bind behavior is changed.
+
+**Validation:** `python -m pytest -q` passed (279 tests, 55 subtests);
+`node --test tests/*.js` passed (127 tests); `python -m compileall -q
+ravenscope tests` and `git diff --check` passed. An isolated headless Firefox
+fixture used the production stylesheet and BSSID preference renderer with 10
+synthetic receivers and 3 BSSIDs at 320/375/390/768/1024/1280/1440px. Each
+width rendered 30 unique receiver/BSSID controls with zero page/content
+overflow, zero controls outside the viewport, and zero JavaScript fixture
+errors. Receiver-to-BSSID writes were stubbed; navigation and authorized write
+failure behavior were covered by mocked automated tests. Screenshots are stored
+locally at `/tmp/opencode/phase325-firefox/control-radio-links-<width>.png`
+and are not publication artifacts. This is synthetic UI validation, not live
+device/topology/settings validation. No live or production write was performed.
+The work does not authorize deployment, publication, or acceptance. The
+separate 390px `.tab-nav` follow-up remains unchanged.
 
 ### 3.2.6 — Integrated deployment and acceptance
 
@@ -974,6 +1019,21 @@ history.
 | **Unassigned RSSI observation** | Provide a BSSID observation with no configured AP route and inspect the separate section. | It is identified as unassigned and never joined to a neighboring AP. | The observation is hidden or attributed to an AP without a configured route. |
 | **Receiver-level CSI** | Inspect a CSI route with source context matching an AP/BSSID. | CSI remains in the receiver-level technology row; source context is not called per-frame identity and no BSSID route is created. | CSI is attributed to a BSSID or shown in an AP matrix cell. |
 | **Canonical sensing-link/BSSID preference navigation** | Open the existing link or receiver-specific BSSID preference from route details. | The canonical control is reached; there is no duplicate editable toggle in Radio links. | A duplicate control appears or another setting is modified. |
+
+## 9.4. Phase 3.2.5 action-based local review
+
+**Status:** Not yet run. Review only an isolated local fixture; do not change
+live topology, receiver/emitter administration, route preferences, calibration,
+or history. Do not deploy or publish from this checklist.
+
+| Where | Action | Expected | Failure |
+|---|---|---|---|
+| **Settings → Receivers → receiver card** | Inspect receiver administration, each supported RSSI/CSI preference, CSI algorithm, technical details, and identity reconciliation when available. | Each receiver setting has one editable control here; metadata, route summaries, identity action, and CSI candidate caveat remain available. | A control is missing/duplicated, unsupported capability becomes actionable, or unique receiver detail is lost. |
+| **Receivers → technical details → BSSID/link navigation** | Open a receiver-specific BSSID preference and sensing-link preference. | Radio links opens, the canonical preference disclosure expands, and the matching receiver/BSSID or link control receives focus. | A wrong route is focused or an editable copy appears in Receivers. |
+| **Settings → Emitters → BSSID route details** | Expand routes with multiple receivers; inspect route status and follow the preference action. | AP administration remains in Emitters; per-receiver route identity/status remain readable; the action navigates to the canonical Radio links preference. | An editable receiver/BSSID switch remains in Emitters or route data is lost. |
+| **Radio links at 320/375/390/768/1024/1280/1440px** | Inspect responsive matrix/list, open route details, and navigate to the BSSID/link preference. | One receiver-specific BSSID checkbox is rendered in the canonical preference list; route details do not create a second toggle; no page/content overflow is introduced. | A responsive duplicate appears, state belongs to the wrong receiver, or a control is clipped/inaccessible. |
+| **Settings → Calibration** | Inspect pair/global recalibration and per-path status; enable the all-technologies troubleshooting filter without submitting recalibration. | Calibration actions/status are available here; the filter exposes both technology groups without writing settings. | A calibration action remains in Receivers/Radio links or filtering changes configuration. |
+| **Mocked control writes** | Exercise receiver admin, measurement/algorithm, sensing-link, BSSID, AP-admin, and identity-reconciliation paths; inject a failure. | Existing shared authorization, pending state, visible errors, and independent write payloads remain intact; no real endpoint is written. | Mock is bypassed, an unrelated setting changes, or an error/pending indicator disappears. |
 
 ## 10. Approved decisions and implementation gate
 
