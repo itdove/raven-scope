@@ -751,8 +751,8 @@ implementation and review gate are recorded next.
 
 ### 3.2.4 — Radio-link matrix and responsive list
 
-**Status:** Accepted locally on `phase-3.2.4-radio-link-matrix`; publication is
-pending. It is not deployed. Phase 3.2.5 remains unstarted.
+**Status:** Published via merged [PR #9](https://github.com/itdove/raven-scope/pull/9);
+it is not deployed. Phase 3.2.5 remains unstarted.
 
 The Radio links view now uses a desktop receiver/AP relationship matrix and a
 grouped receiver/AP list at smaller widths or when AP columns do not fit. The
@@ -813,14 +813,14 @@ B104/B310/B608 now have zero findings; the 51 pre-existing findings in other
 categories are unchanged.
 
 **Limitations:** This was synthetic isolated-fixture validation only; no
-hardware, live topology, or live settings were changed. User review and manual
-acceptance are still required. The existing `.tab-nav` horizontal scroll at
-390px remains separate and unchanged.
+hardware, live topology, or live settings were changed. The existing
+`.tab-nav` horizontal scroll at 390px remains separate and unchanged.
 
 **Publication record:** The sanitized snapshot is in
 [PR #9](https://github.com/itdove/raven-scope/pull/9), targeting
-`itdove/raven-scope:main`. GitHub's PR state and resulting merge commit are the
-canonical publication record. Publication does not authorize deployment.
+`itdove/raven-scope:main`. It merged on 2026-12-31 as
+[`fb4dd65`](https://github.com/itdove/raven-scope/commit/fb4dd65b22e261d98a30e483996730553115932b).
+Publication does not authorize deployment.
 
 ### 3.2.5 — Control migration and redundancy removal
 
