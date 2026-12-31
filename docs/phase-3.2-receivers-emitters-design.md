@@ -10,10 +10,10 @@ Phase 3.2.3 (emitter cards and BSSID details) was user-accepted on 2026-12-30
 after automated and isolated Firefox checks. It is not deployed. The accepted
 scope has no emitter-card content overflow at 390px; the existing Settings
 `.tab-nav` may scroll horizontally and is a separate follow-up, not a blocker
-or a change in this phase. Phase 3.2.4 is implemented locally and is pending
-user review; it is not accepted or deployed. Phase 3.2.5 is implemented locally
-and pending review; it is not accepted or deployed. Phases 3.2.6 and 3.3–3.4
-have not started. See the acceptance and validation record in
+or a change in this phase. Phase 3.2.4 is published and not deployed. Phase
+3.2.5 was reviewed and user-accepted on 2026-12-31; publication is pending and
+it is not deployed. Phases 3.2.6 and 3.3–3.4 have not started. See the
+acceptance and validation record in
 [`ui-ux-roadmap.md`](ui-ux-roadmap.md).
 
 **Scope:** Reorganize information inside **Settings → Receivers & Emitters**
@@ -827,9 +827,8 @@ Publication does not authorize deployment.
 ### 3.2.5 — Control migration and redundancy removal
 
 **Status:** Implemented and isolated-validated locally on
-`phase-3.2.5-control-migration`; pending user review. It is not accepted,
-deployed, or published. Stop after the local implementation/validation record;
-Phase 3.2.6 has not started.
+`phase-3.2.5-control-migration`; reviewed and user-accepted on 2026-12-31.
+Publication is pending. It is not deployed. Phase 3.2.6 has not started.
 
 **Canonical owners**
 
@@ -895,12 +894,13 @@ the matrix because the measured 1352px workspace fit its 1325px minimum. A
 10-emitter automated fixture fell back to the grouped list at both 1280 and
 1440px. All seven browser widths reported no page overflow, clipped BSSID
 summaries, character-wrapped address segments, overlapping matrix cells, or
-fixture errors. Updated screenshots are
-`/tmp/opencode/phase325-firefox/radio-links-readable-{320,375,390,768,1024,1280,1440}.png`.
-They are synthetic, local evidence only, not live device/topology/settings
-validation. No live or production write was performed. Manual review remains
-pending; the work is not accepted, deployed, or published. The separate 390px
-`.tab-nav` follow-up remains unchanged.
+fixture errors. Updated screenshots are retained locally as synthetic evidence,
+not live device/topology/settings validation or publication artifacts. A
+timing-sensitive Python UDP integration test failed once during a full run,
+then passed independently and in the subsequent full-suite run. The user
+reviewed and accepted Phase 3.2.5 on 2026-12-31. No live or production write
+was performed; deployment has not occurred. The separate 390px `.tab-nav`
+follow-up remains unchanged.
 
 ### 3.2.6 — Integrated deployment and acceptance
 
