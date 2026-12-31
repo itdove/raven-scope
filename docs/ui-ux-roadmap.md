@@ -1922,18 +1922,27 @@ receiver → emitter list is used whenever all visible emitter columns cannot fi
 tablet/mobile always use the list. BSSID text remains exact and can break only
 at colon separators, never inside an address segment.
 
+**Long-status follow-up:** Screenshot review found that real relationship
+labels can be much longer than short synthetic fixture labels. BSSID/emitter
+identity, relationship status, route-gate status, measurement status, and the
+disclosure cue now each occupy their own summary row, so long status text no
+longer squeezes the BSSID.
+
 **Validation:** `python -m pytest -q` passed (279 tests, 55 subtests);
-`node --test tests/*.js` passed (129 tests); `python -m compileall -q
+`node --test tests/*.js` passed (130 tests); `python -m compileall -q
 ravenscope tests` and `git diff --check` passed. Focused tests cover many
 emitters at 1280/1440px, measured matrix/list fallback, exact BSSID rendering
 and separator breaks, readable receiver-level technology width, 390px ESP32
-relationships, Linux multi-link presentation, and overflow.
+relationships, Linux multi-link presentation, long status rows, and overflow.
 
 An isolated headless Firefox fixture used the production Radio links CSS and
 matrix sizing/BSSID formatting helpers with 10 synthetic receivers and four
 emitters. It selected the grouped list at 320/375/390/768/1024/1280px and the
 matrix at 1440px (1352px measured width, 1325px minimum for four emitter
-columns). A 10-emitter test fell back to the grouped list at both 1280 and
+columns). The fixture includes long “not the current monitored BSSID” and
+“no sample for current monitored source” statuses; at all seven widths, status
+and disclosure occupy separate rows and BSSID address groups stay on one
+readable line. A 10-emitter test fell back to the grouped list at both 1280 and
 1440px. All seven widths had no page overflow, clipped BSSID summaries,
 character-wrapped address segments, overlapping matrix cells, or fixture
 errors. Screenshots:

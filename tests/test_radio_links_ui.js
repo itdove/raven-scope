@@ -831,6 +831,30 @@ test('ESP32 active view shows one current SSID/BSSID/runtime-channel context on 
     /Active monitored Wi-Fi context.*SSID: Example WiFi.*BSSID: 02:00:00:00:00:01.*channel: 6/);
 });
 
+test('long route summaries stack BSSID, relationship, route, measurement, and disclosure rows', () => {
+  const data=esp32Snapshot();
+  const {context,elements}=makeEnvironment(data,390);
+  context.renderRadioLinkMatrixWorkspace(data);
+  const scope=elements.get('#radio-link-filter-scope');
+  scope.value='configured';
+  scope.dispatch('change');
+  const detail=collectDetails(elements.get('#radio-link-list-view'))
+    .find(item=>item.dataset.radioLinkDetailKey.includes(bssids.oneB));
+  assert.ok(detail);
+  const summary=detail.children[0];
+  const [name,state]=summary.children;
+  assert.equal(name.className,'radio-link-bssid-name');
+  assert.equal(state.className,'radio-link-route-state enabled');
+  assert.equal(state.children.length,3);
+  assert.match(state.children[0].textContent,
+    /Configured\/inactive · not the current monitored BSSID/);
+  assert.match(state.children[1].textContent,/ · Enabled$/);
+  assert.match(state.children[2].textContent,
+    / · No sample for current monitored source$/);
+  assert.match(state.textContent,
+    /Configured\/inactive.*Enabled.*No sample for current monitored source/);
+});
+
 test('ESP32 configured same-SSID BSSIDs are inactive unless the exact effective source matches', () => {
   const data=esp32Snapshot();
   const currentRoute=data.sensing_routes.find(route=>

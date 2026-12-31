@@ -80,6 +80,14 @@ test('radio links preserve readable matrix minima and fall back to the grouped l
     /overflow-wrap:\s*anywhere/);
   assert.match(rule('.radio-link-bssid-name'),
     /overflow-wrap:\s*normal;[\s\S]*word-break:\s*normal/);
+  assert.match(css,
+    /\.radio-link-bssid-details>summary,.radio-link-tech-details>summary,\s*\.radio-link-unassigned-details>summary\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(rule('.radio-link-route-state'),
+    /display:\s*grid;[\s\S]*overflow-wrap:\s*anywhere/);
+  assert.match(rule('.radio-link-route-state-line'),
+    /display:\s*block;[\s\S]*word-break:\s*normal/);
+  assert.match(css,
+    /\.radio-link-bssid-details>summary::after,.radio-link-tech-details>summary::after,\s*\.radio-link-unassigned-details>summary::after\{[^}]*justify-self:start/);
   assert.match(html, /document\.createElement\('wbr'\)/);
   assert.match(html, /radioLinkMatrixLayoutForWidth\(\s*measuredWidth,\s*visibleMatrixEmitterIds\.size,\s*Number\(window\?\.innerWidth\)/);
   assert.match(css,

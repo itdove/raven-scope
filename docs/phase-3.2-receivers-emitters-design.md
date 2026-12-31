@@ -870,16 +870,26 @@ emitter list is used. No horizontal scroller was added. BSSID text is preserved
 and receives explicit break opportunities only after `:`; each address segment
 is kept intact, preventing character-by-character wrapping.
 
+**Long-status correction:** A follow-up screenshot review found that production
+relationship labels can be much longer than the original fixture labels. Route
+summaries now always stack the exact BSSID/emitter name, relationship label,
+route-gate status, measurement status, and disclosure cue on separate rows.
+Long labels wrap within their own status row instead of reducing the width
+available to the BSSID.
+
 **Validation:** `python -m pytest -q` passed (279 tests, 55 subtests);
-`node --test tests/*.js` passed (129 tests); `python -m compileall -q
+`node --test tests/*.js` passed (130 tests); `python -m compileall -q
 ravenscope tests` and `git diff --check` passed. Focused tests cover measured
 matrix thresholds, many emitters at 1280/1440px, exact BSSID text and colon
 breaks, receiver-level technology width, 390px ESP32 list presentation, Linux
-multi-link list presentation, and overflow.
+multi-link list presentation, long status rows, and overflow.
 
 An isolated headless Firefox fixture used the production Radio links CSS and
 matrix sizing/BSSID formatting helpers with 10 synthetic receivers and four
 emitters (Orbi RBR50, Orbi Satellite-1, TP-Link EAP650, and Linksys OpenWrt).
+It includes the long “not the current monitored BSSID” relationship and
+measurement labels. At every tested width the BSSID address stayed on one
+readable line, with route state and disclosure cue in separate rows.
 At 320/375/390/768/1024/1280px it selected the grouped list; at 1440px it used
 the matrix because the measured 1352px workspace fit its 1325px minimum. A
 10-emitter automated fixture fell back to the grouped list at both 1280 and

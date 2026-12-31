@@ -199,7 +199,8 @@ body{
   min-width:0;border:1px solid var(--stroke);border-radius:8px;
   background:rgba(255,255,255,.025)}
 .radio-link-bssid-details>summary,.radio-link-tech-details>summary,
-.radio-link-unassigned-details>summary{display:grid;grid-template-columns:minmax(0,1fr) auto;
+.radio-link-unassigned-details>summary{display:grid;
+  grid-template-columns:minmax(0,1fr);
   align-items:start;gap:5px;padding:7px;color:var(--text);font-size:9px;
   line-height:1.45;cursor:pointer;list-style:none;overflow-wrap:anywhere}
 .radio-link-bssid-details>summary::-webkit-details-marker,
@@ -207,15 +208,18 @@ body{
 .radio-link-unassigned-details>summary::-webkit-details-marker{display:none}
 .radio-link-bssid-details>summary::after,.radio-link-tech-details>summary::after,
 .radio-link-unassigned-details>summary::after{content:'Expand details';
-  color:var(--blue);font-size:8px;white-space:nowrap}
+  justify-self:start;margin-top:2px;color:var(--blue);font-size:8px;
+  white-space:nowrap}
 .radio-link-bssid-details[open]>summary::after,
 .radio-link-tech-details[open]>summary::after,
 .radio-link-unassigned-details[open]>summary::after{content:'Collapse details'}
 .radio-link-bssid-name{display:block;min-width:0;overflow-wrap:normal;
   word-break:normal;hyphens:none}
 .radio-link-address-segment{white-space:nowrap}
-.radio-link-route-state{display:block;color:var(--teal);font:8px var(--mono);
-  text-transform:uppercase}
+.radio-link-route-state{display:grid;gap:2px;min-width:0;max-width:100%;
+  color:var(--teal);font:9px var(--ui);line-height:1.35;overflow-wrap:anywhere}
+.radio-link-route-state-line{display:block;min-width:0;max-width:100%;
+  overflow-wrap:anywhere;word-break:normal}
 .radio-link-route-state.disabled,.radio-link-route-state.suspended,
 .radio-link-route-state.unconfigured{color:var(--amber)}
 .radio-link-route-body{display:grid;gap:7px;padding:0 7px 8px;min-width:0}
@@ -8235,6 +8239,13 @@ function radioLinkCreateRouteDetails(item,d,kind){
   name.className='radio-link-bssid-name';
   const state=document.createElement('span');
   state.className='radio-link-route-state';
+  const relationshipLine=document.createElement('span');
+  relationshipLine.className='radio-link-route-state-line';
+  const routeStateLine=document.createElement('span');
+  routeStateLine.className='radio-link-route-state-line';
+  const measurementLine=document.createElement('span');
+  measurementLine.className='radio-link-route-state-line';
+  state.append(relationshipLine,routeStateLine,measurementLine);
   summary.append(name,state);
   details.appendChild(summary);
   const body=document.createElement('div');
@@ -8277,7 +8288,10 @@ function radioLinkCreateRouteDetails(item,d,kind){
     radioLinkViewState.selectedRelationshipKey=
       details.dataset.radioLinkDetailKey;
   });
-  return {details,name,state,factNodes,linkControl,bssidControl};
+  return {
+    details,name,state,relationshipLine,routeStateLine,measurementLine,
+    factNodes,linkControl,bssidControl,
+  };
 }
 function radioLinkUpdateRouteDetails(nodes,item,d,kind){
   nodes.details._radioLinkItem=item;
@@ -8294,9 +8308,9 @@ function radioLinkUpdateRouteDetails(nodes,item,d,kind){
   const routeState=radioLinkRouteState(item);
   const measurement=radioLinkRelationshipMeasurementStatus(item);
   const relationship=radioLinkRelationshipLabel(item);
-  nodes.state.textContent=item.route
-    ?`${relationship} · ${routeState} · ${measurement}`
-    :`${relationship} · ${measurement}`;
+  nodes.relationshipLine.textContent=relationship;
+  nodes.routeStateLine.textContent=item.route?` · ${routeState}`:'';
+  nodes.measurementLine.textContent=` · ${measurement}`;
   nodes.state.className=`radio-link-route-state ${radioLinkRouteStateClass(item)}`;
   const facts=radioLinkRouteFacts(item);
   facts.forEach(([label,value])=>{
