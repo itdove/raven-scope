@@ -1073,7 +1073,7 @@ class CsiUdpBackend(CaptureBackend):
     description = "ESP32-S3/RuView CSI (ADR-018 UDP)"
     quantity = "csi"
 
-    def __init__(self, node_configurations=None, bind_address="0.0.0.0",
+    def __init__(self, node_configurations=None, bind_address="127.0.0.1",
                  port=5005, calibration_seconds=30.0, stale_after=2.5,
                  iq_capture_path: Optional[str] = None,
                  iq_capture_quiet_seconds: float = 30.0,

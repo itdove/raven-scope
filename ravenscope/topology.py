@@ -339,7 +339,7 @@ def load_topology(path: str) -> dict:
                     raise ValueError(
                         "management_address must be an IPv4 address") from exc
             receiver["bind_address"] = _scalar(
-                receiver.get("bind_address", "0.0.0.0"), "CSI bind_address")
+                receiver.get("bind_address", "127.0.0.1"), "CSI bind_address")
             try:
                 ipaddress.IPv4Address(receiver["bind_address"])
             except ipaddress.AddressValueError as exc:

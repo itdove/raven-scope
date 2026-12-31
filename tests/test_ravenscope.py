@@ -827,6 +827,17 @@ sensing_links:
         with open(path, "w", encoding="utf-8") as stream:
             stream.write(self.TOPOLOGY if body is None else body)
 
+    def test_esp32_udp_listener_defaults_to_loopback(self):
+        topology_text = self.TOPOLOGY.replace(
+            '    bind_address: "0.0.0.0"\n', "")
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "topology.yaml")
+            self._write(path, topology_text)
+            topology = load_topology(path)
+
+        self.assertEqual(topology["receivers"][1]["bind_address"], "127.0.0.1")
+        self.assertEqual(CsiUdpBackend().bind_address, "127.0.0.1")
+
     def _isolated_udp_engine(self, td):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.bind(("127.0.0.1", 0))
@@ -2627,7 +2638,7 @@ sensing_links:
             "location": "Example room A",
             "node_id": 8,
             "allowed_sources": ["192.0.2.11/32"],
-            "bind_address": "0.0.0.0",
+            "bind_address": "127.0.0.1",
             "port": 5006,
             "calibration_seconds": 0,
         })

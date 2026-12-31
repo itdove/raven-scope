@@ -1385,7 +1385,7 @@ class CalibrationPersistenceTests(unittest.TestCase):
                 "location": "Test room C",
                 "node_id": 7,
                 "allowed_sources": ["192.0.2.0/24"],
-                "bind_address": "0.0.0.0",
+                "bind_address": "127.0.0.1",
                 "port": 5005,
                 "calibration_seconds": 0.0,
                 "csi_algorithm": "ruview_reference",

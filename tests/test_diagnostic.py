@@ -1,9 +1,36 @@
 import unittest
+from urllib.request import Request
 
-from ravenscope.diagnostic import diagnostic_record
+from ravenscope.diagnostic import (
+    _HttpOnlyRedirectHandler, _validate_state_api_url, diagnostic_record,
+)
 
 
 class DiagnosticCaptureTests(unittest.TestCase):
+    def test_state_api_url_allows_only_http_and_https(self):
+        self.assertEqual(
+            _validate_state_api_url("http://127.0.0.1:8731/api/state"),
+            "http://127.0.0.1:8731/api/state")
+        self.assertEqual(
+            _validate_state_api_url("https://example.test/api/state"),
+            "https://example.test/api/state")
+        for url in (
+                "file:///etc/passwd", "ftp://example.test/state",
+                "http:///missing-host"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                _validate_state_api_url(url)
+
+    def test_http_redirects_cannot_change_to_an_unsupported_scheme(self):
+        handler = _HttpOnlyRedirectHandler()
+        request = Request("https://example.test/api/state")
+        redirected = handler.redirect_request(
+            request, None, 302, "Found", {}, "/api/next")
+        self.assertEqual(redirected.full_url, "https://example.test/api/next")
+
+        with self.assertRaises(ValueError):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "file:///etc/passwd")
+
     def test_record_preserves_source_units_and_enriches_per_path_energy(self):
         snapshot = {
             "ts": 100.0,

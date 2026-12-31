@@ -751,9 +751,8 @@ implementation and review gate are recorded next.
 
 ### 3.2.4 — Radio-link matrix and responsive list
 
-**Status:** Implemented locally on `phase-3.2.4-radio-link-matrix`; pending user
-review. It is not accepted, deployed, pushed, or published. Stop for review
-before Phase 3.2.5.
+**Status:** Accepted locally on `phase-3.2.4-radio-link-matrix`; publication is
+pending. It is not deployed. Phase 3.2.5 remains unstarted.
 
 The Radio links view now uses a desktop receiver/AP relationship matrix and a
 grouped receiver/AP list at smaller widths or when AP columns do not fit. The
@@ -792,7 +791,7 @@ section instead of being joined to an AP by proximity or source context.
 There is no matrix horizontal scroller.
 
 **Validation:** `node --test tests/*.js` passed (121 tests); `python -m pytest
--q` passed (276 tests, 52 subtests); `python -m compileall -q ravenscope tests`
+-q` passed (279 tests, 55 subtests); `python -m compileall -q ravenscope tests`
 and `git diff --check` passed. Isolated headless Firefox checks used 10
 simulated receivers, 3 emitters, 6 configured BSSIDs, unassigned RSSI
 observations, and receiver-level CSI at 320, 375, 390, 768, 1024, 1280, and
@@ -803,11 +802,15 @@ correct CSI separation, and no configuration-write attempts. It verified that
 the default scope exposed three fresh relationships in the mixed fixture and
 only the selected ESP32's current relationship in the focused mobile view.
 
-Screenshots and the fixture script are in the local, uncommitted evidence folder
-`/tmp/opencode/phase324-firefox/`: `radio-links-320.png`,
-`radio-links-375.png`, `radio-links-390.png`, `radio-links-390-esp32.png`,
-`radio-links-768.png`, `radio-links-1024.png`, `radio-links-1280.png`,
-`radio-links-1440.png`, and `validate.py`.
+Screenshots and the fixture script remain protected locally and are not part of
+this publication.
+
+**Publication hardening:** The implicit CSI UDP bind default is loopback; a
+reachable interface must be configured explicitly. Diagnostic capture accepts
+only HTTP(S) URLs and validates redirect targets. Signal-history migration uses
+parameterized inserts with fixed columns. The requested Bandit categories
+B104/B310/B608 now have zero findings; the 51 pre-existing findings in other
+categories are unchanged.
 
 **Limitations:** This was synthetic isolated-fixture validation only; no
 hardware, live topology, or live settings were changed. User review and manual

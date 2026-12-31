@@ -164,10 +164,10 @@ class Element {
 }
 
 const bssids = {
-  oneA: '02:7F:FD:10:20:01',
-  oneB: '02:7F:FD:10:20:02',
-  twoA: '02:7F:FD:10:20:03',
-  unassigned: '02:7F:FD:10:20:09',
+  oneA: '02:00:00:00:00:01',
+  oneB: '02:00:00:00:00:02',
+  twoA: '02:00:00:00:00:03',
+  unassigned: '02:00:00:00:00:04',
 };
 
 function route({
@@ -430,7 +430,7 @@ function esp32Snapshot({
     monitored_source: {
       mac: sourceBssid,
       resolution: sourceResolution,
-      ssid: 'ITDoVe_Wifi',
+      ssid: 'Example WiFi',
     },
     configured_association: {bssid: associationBssid},
     connected_ap: {bssid: associationBssid},
@@ -449,28 +449,28 @@ function esp32Snapshot({
   }];
   data.access_points = [
     {
-      id: 'itdove-ap-ch6',
-      name: 'ITDoVe AP · radio 6',
+      id: 'example-ap-ch6',
+      name: 'example AP · radio 6',
       administrative_enabled: true,
       bssids: [bssids.oneA],
       bssid_metadata: {
         [bssids.oneA]: {
-          label: 'ITDoVe Wi-Fi radio A',
-          ssid: 'ITDoVe_Wifi',
+          label: 'example Wi-Fi radio A',
+          ssid: 'Example WiFi',
           band: '2.4 GHz',
           channel: 6,
         },
       },
     },
     {
-      id: 'itdove-ap-ch11',
-      name: 'ITDoVe AP · radio 11',
+      id: 'example-ap-ch11',
+      name: 'example AP · radio 11',
       administrative_enabled: true,
       bssids: [bssids.oneB],
       bssid_metadata: {
         [bssids.oneB]: {
-          label: 'ITDoVe Wi-Fi radio B',
-          ssid: 'ITDoVe_Wifi',
+          label: 'example Wi-Fi radio B',
+          ssid: 'Example WiFi',
           band: '2.4 GHz',
           channel: 11,
         },
@@ -763,9 +763,9 @@ test('ESP32 active view shows one current SSID/BSSID/runtime-channel context on 
   const data = esp32Snapshot();
   const {context, elements} = makeEnvironment(data);
   const model = context.radioLinkModel(data);
-  const current = bssidCell(model,'esp-node-7','itdove-ap-ch6').bssids[0];
+  const current = bssidCell(model,'esp-node-7','example-ap-ch6').bssids[0];
   const sameSsidOtherRadio =
-    bssidCell(model,'esp-node-7','itdove-ap-ch11').bssids[0];
+    bssidCell(model,'esp-node-7','example-ap-ch11').bssids[0];
   assert.equal(current.activeRelationship,true,JSON.stringify({
     effective:current.effectiveEnabled,
     route:current.route,
@@ -776,20 +776,20 @@ test('ESP32 active view shows one current SSID/BSSID/runtime-channel context on 
   assert.equal(current.currentSource.bssid,bssids.oneA);
   assert.equal(current.currentSource.channel,6);
   assert.equal(sameSsidOtherRadio.activeRelationship,false);
-  assert.equal(current.currentSource.ssid,'ITDoVe_Wifi');
+  assert.equal(current.currentSource.ssid,'Example WiFi');
 
   context.renderRadioLinkMatrixWorkspace(data);
   const matrixRoutes=collectDetails(elements.get('#radio-link-matrix-body'))
     .filter(item=>item.className==='radio-link-bssid-details');
   assert.equal(matrixRoutes.length,1);
-  assert.match(matrixRoutes[0].textContent,/SSID: ITDoVe_Wifi/);
-  assert.match(matrixRoutes[0].textContent,/BSSID: 02:7F:FD:10:20:01/);
+  assert.match(matrixRoutes[0].textContent,/SSID: Example WiFi/);
+  assert.match(matrixRoutes[0].textContent,/BSSID: 02:00:00:00:00:01/);
   assert.match(matrixRoutes[0].textContent,/channel: 6 · runtime/);
   assert.match(matrixRoutes[0].textContent,/Runtime radio channel6/);
   assert.match(matrixRoutes[0].textContent,/Configured BSSID channel6/);
   assert.match(matrixRoutes[0].textContent,/Current active monitored source/);
   assert.match(elements.get('#radio-link-matrix-body').children[0]
-    .children[0].textContent,/association BSSID \(separate\): 02:7F:FD:10:20:02/);
+    .children[0].textContent,/association BSSID \(separate\): 02:00:00:00:00:02/);
   const csiDetails=collectDetails(elements.get('#radio-link-matrix-body'))
     .find(item=>item.className==='radio-link-tech-details');
   assert.ok(csiDetails);
@@ -802,7 +802,7 @@ test('ESP32 active view shows one current SSID/BSSID/runtime-channel context on 
     .filter(item=>item.className==='radio-link-bssid-details');
   assert.equal(mobileRoutes.length,1);
   assert.match(elements.get('#radio-link-list-view').textContent,
-    /Active monitored Wi-Fi context.*SSID: ITDoVe_Wifi.*BSSID: 02:7F:FD:10:20:01.*channel: 6/);
+    /Active monitored Wi-Fi context.*SSID: Example WiFi.*BSSID: 02:00:00:00:00:01.*channel: 6/);
 });
 
 test('ESP32 configured same-SSID BSSIDs are inactive unless the exact effective source matches', () => {
@@ -838,9 +838,9 @@ test('ESP32 source BSSID mismatch never activates a route, even when another rou
   });
   const {context}=makeEnvironment(data);
   const model=context.radioLinkModel(data);
-  assert.equal(bssidCell(model,'esp-node-7','itdove-ap-ch6')
+  assert.equal(bssidCell(model,'esp-node-7','example-ap-ch6')
     .bssids[0].activeRelationship,false);
-  assert.equal(bssidCell(model,'esp-node-7','itdove-ap-ch11')
+  assert.equal(bssidCell(model,'esp-node-7','example-ap-ch11')
     .bssids[0].activeRelationship,false);
   assert.equal(model.receivers[0].currentSource.bssid,bssids.oneA);
 
@@ -851,7 +851,7 @@ test('ESP32 source BSSID mismatch never activates a route, even when another rou
   const inconsistentModel=makeEnvironment(inconsistent).context
     .radioLinkModel(inconsistent);
   const inconsistentRoute=bssidCell(
-    inconsistentModel,'esp-node-7','itdove-ap-ch6').bssids[0];
+    inconsistentModel,'esp-node-7','example-ap-ch6').bssids[0];
   assert.equal(inconsistentRoute.activeRelationship,false);
   assert.match(makeEnvironment(inconsistent).context
     .radioLinkRelationshipLabel(inconsistentRoute),
@@ -862,7 +862,7 @@ test('ESP32 channel/context mismatch prevents an otherwise matching BSSID from b
   const data=esp32Snapshot({routeContextOverride:'radio-old-channel-11'});
   const {context}=makeEnvironment(data);
   const current=bssidCell(context.radioLinkModel(data),
-    'esp-node-7','itdove-ap-ch6').bssids[0];
+    'esp-node-7','example-ap-ch6').bssids[0];
   assert.equal(current.currentSource.channel,6);
   assert.equal(current.radioContextMismatch,true);
   assert.equal(current.activeRelationship,false);
@@ -921,7 +921,7 @@ test('ESP32 historical BSSID/context stays out of active view and is explicit wh
   const data=esp32Snapshot({historicalBssid:bssids.oneB});
   const {context,elements}=makeEnvironment(data);
   const model=context.radioLinkModel(data);
-  const historical=bssidCell(model,'esp-node-7','itdove-ap-ch11').bssids[0];
+  const historical=bssidCell(model,'esp-node-7','example-ap-ch11').bssids[0];
   assert.equal(historical.activeRelationship,false);
   assert.equal(historical.radioContextMismatch,true);
   context.renderRadioLinkMatrixWorkspace(data);
@@ -966,7 +966,7 @@ test('Linux receiver keeps multiple fresh configured RSSI/BSSID relationships ac
       item.dataset.radioLinkDetailKey.startsWith('["receiver-a"'));
   assert.equal(routes.length,2);
   assert.match(routes.find(item=>item.textContent.includes(bssids.oneA))
-    .textContent,/Example Radio A · 02:7F:FD:10:20:01/);
+    .textContent,/Example Radio A · 02:00:00:00:00:01/);
   assert.doesNotMatch(routes[0].textContent,/SSID: not reported/);
 });
 
@@ -1048,7 +1048,7 @@ test('RSSI measurements without a configured route are listed as unassigned obse
   data.sensing_measurements.push({
     receiver_id: 'receiver-a',
     signal_type: 'rssi',
-    bssid: '02:7F:FD:10:20:77',
+    bssid: '02:00:00:00:00:05',
     value: -66.5,
     unit: 'dBm',
     ts: 101,
@@ -1058,7 +1058,7 @@ test('RSSI measurements without a configured route are listed as unassigned obse
   });
   const {context} = makeEnvironment(data);
   const item = context.radioLinkModel(data).unassignedRoutes.find(route =>
-    route.bssid === '02:7F:FD:10:20:77');
+    route.bssid === '02:00:00:00:00:05');
   assert.ok(item);
   assert.equal(item.route, null);
   assert.equal(context.radioLinkRouteState(item), 'Not configured');
@@ -1072,7 +1072,7 @@ test('unassigned observation disclosures remain open across telemetry refresh', 
   data.sensing_measurements.push({
     receiver_id: 'receiver-a',
     signal_type: 'rssi',
-    bssid: '02:7F:FD:10:20:77',
+    bssid: '02:00:00:00:00:05',
     value: -66.5,
     unit: 'dBm',
     ts: 101,
@@ -1084,7 +1084,7 @@ test('unassigned observation disclosures remain open across telemetry refresh', 
   context.renderRadioLinkMatrixWorkspace(data);
   const list = elements.get('#radio-link-unassigned-list');
   const key = JSON.stringify([
-    'receiver-a', 'receiver-level', '02:7F:FD:10:20:77',
+    'receiver-a', 'receiver-level', '02:00:00:00:00:05',
     'rssi', 'receiver-a-rssi',
   ]);
   const detail = collectDetails(list).find(item =>
@@ -1096,7 +1096,7 @@ test('unassigned observation disclosures remain open across telemetry refresh', 
   next.sensing_measurements.push({
     receiver_id: 'receiver-a',
     signal_type: 'rssi',
-    bssid: '02:7F:FD:10:20:77',
+    bssid: '02:00:00:00:00:05',
     value: -68.1,
     unit: 'dBm',
     ts: 102,

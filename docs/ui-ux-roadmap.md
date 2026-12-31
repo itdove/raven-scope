@@ -1802,9 +1802,8 @@ canonical merge record. This publication does not authorize deployment.
 
 #### Phase 3.2.4 — Radio-link matrix and responsive list
 
-**Status:** Implemented locally on `phase-3.2.4-radio-link-matrix`; pending
-user review. It is not accepted, deployed, pushed, or published. Stop here for
-review; do not start Phase 3.2.5.
+**Status:** Accepted locally on `phase-3.2.4-radio-link-matrix`; publication is
+pending. It is not deployed. Phase 3.2.5 remains unstarted.
 
 **Implemented scope:** Radio links show a receiver-by-emitter matrix on wide
 screens and a grouped receiver/AP list on tablet and mobile, with a responsive
@@ -1839,7 +1838,7 @@ duplicated in the matrix. Selection and open disclosures survive telemetry
 refresh while route identity is stable.
 
 **Validation:** `node --test tests/*.js` (121 passed), `python -m pytest -q`
-(276 passed, 52 subtests), `python -m compileall -q ravenscope tests`, and
+(279 passed, 55 subtests), `python -m compileall -q ravenscope tests`, and
 `git diff --check` passed. An isolated Firefox fixture used 10 simulated
 receivers, 3 emitters, 6 configured BSSIDs, unassigned RSSI, and receiver-level
 CSI at 320, 375, 390, 768, 1024, 1280, and 1440 px, plus a focused ESP32
@@ -1850,11 +1849,15 @@ zero configuration-write attempts. The default view showed only three fresh
 relationships in the mixed fixture; the focused ESP32 view showed only its
 current source relationship.
 
-Screenshots and the isolated fixture script are local evidence under
-`/tmp/opencode/phase324-firefox/`: `radio-links-320.png`,
-`radio-links-375.png`, `radio-links-390.png`, `radio-links-390-esp32.png`,
-`radio-links-768.png`, `radio-links-1024.png`, `radio-links-1280.png`,
-`radio-links-1440.png`, and `validate.py`. They are not committed or published.
+Screenshots and the fixture script remain protected locally and are not part of
+this publication.
+
+**Publication hardening:** The implicit CSI UDP bind default is loopback; a
+reachable interface must be configured explicitly. Diagnostic capture accepts
+only HTTP(S) URLs and validates redirect targets. Signal-history migration uses
+parameterized inserts with fixed columns. The requested Bandit categories
+B104/B310/B608 now have zero findings; the 51 pre-existing findings in other
+categories are unchanged.
 
 **Limitations:** This is a synthetic, read-only browser fixture, not a live
 hardware, device, topology, or settings validation. Manual review and
