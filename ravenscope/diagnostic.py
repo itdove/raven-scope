@@ -14,7 +14,35 @@ import os
 import sys
 import time
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+def _validate_state_api_url(url):
+    """Reject non-HTTP(S) URLs before opening a diagnostic API endpoint."""
+    if not isinstance(url, str):
+        raise ValueError("state API URL must be an HTTP(S) URL")
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise ValueError("state API URL must be a valid HTTP(S) URL") from exc
+    if parsed.scheme.lower() not in ("http", "https") or not hostname:
+        raise ValueError("state API URL must be an HTTP(S) URL with a host")
+    return url
+
+
+class _HttpOnlyRedirectHandler(HTTPRedirectHandler):
+    """Keep redirects inside the same HTTP(S)-only URL policy."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_url = urljoin(req.full_url, newurl)
+        _validate_state_api_url(resolved_url)
+        return super().redirect_request(
+            req, fp, code, msg, headers, resolved_url)
+
+
+_HTTP_OPENER = build_opener(_HttpOnlyRedirectHandler)
 
 
 def _number(value):
@@ -224,6 +252,7 @@ def _write_record(output, record):
 
 def capture(url, label, duration, output_path, poll_interval=0.2,
             gap_threshold=1.2, timeout=5.0):
+    url = _validate_state_api_url(url)
     if label not in ("EMPTY", "MOTION"):
         raise ValueError("label must be EMPTY or MOTION")
     if not math.isfinite(duration) or duration <= 0:
@@ -262,7 +291,7 @@ def capture(url, label, duration, output_path, poll_interval=0.2,
         while time.monotonic() < deadline:
             request_started = time.time()
             try:
-                with urlopen(url, timeout=timeout) as response:
+                with _HTTP_OPENER.open(Request(url), timeout=timeout) as response:
                     snapshot = json.loads(response.read().decode("utf-8"))
                 response_received = time.time()
                 if not isinstance(snapshot, dict):

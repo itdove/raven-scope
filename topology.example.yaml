@@ -32,6 +32,8 @@ receivers:
     # Source IP allowlist and Node ID are filters, not cryptographic identity.
     allowed_sources:
       - "192.0.2.40/32"
+    # Without this setting, the CSI UDP listener binds only to loopback.
+    # Use a reachable local address; 0.0.0.0 listens on all IPv4 interfaces.
     bind_address: "0.0.0.0"
     port: 5005
     calibration_seconds: 30

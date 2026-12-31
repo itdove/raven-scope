@@ -30,7 +30,7 @@ def receiver_topology(receiver_count=2):
             "location": f"Room {index + 1}",
             "management_address": f"192.0.2.{10 + index}",
             "allowed_sources": [f"192.0.2.{10 + index}/32"],
-            "bind_address": "0.0.0.0",
+            "bind_address": "127.0.0.1",
             "port": 5005,
             "calibration_seconds": 0.0,
         })

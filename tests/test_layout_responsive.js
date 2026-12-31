@@ -67,6 +67,22 @@ test('emitter cards and BSSID summaries shrink and wrap at mobile widths', () =>
   assert.match(rule('.bssid-route-detail p'), /overflow-wrap:\s*anywhere/);
 });
 
+test('radio links use a fixed desktop matrix and a no-scroll receiver list below desktop', () => {
+  assert.match(rule('.radio-link-matrix-wrap'), /overflow:\s*hidden/);
+  assert.match(rule('.radio-link-matrix'), /table-layout:\s*fixed/);
+  assert.match(rule('.radio-link-matrix th,.radio-link-matrix td'),
+    /overflow-wrap:\s*anywhere/);
+  assert.match(css,
+    /#radio-link-matrix-layout\[data-layout="matrix"\] \.radio-link-list-view\{display:none\}/);
+  assert.match(css,
+    /#radio-link-matrix-layout\[data-layout="list"\] \.radio-link-matrix-wrap\{display:none\}/);
+  assert.match(css, /@media\(max-width:980px\)[\s\S]*?\.radio-link-filter-grid/);
+  assert.match(css, /@media\(max-width:700px\)[\s\S]*?\.radio-link-route-facts/);
+  assert.match(rule('.radio-link-bssid-name'), /overflow-wrap:\s*anywhere/);
+  assert.match(rule('.radio-link-receiver-card'), /min-width:\s*0/);
+  assert.doesNotMatch(rule('.radio-link-matrix-wrap'), /overflow-x:\s*auto/);
+});
+
 test('canvas charts stay within their responsive graph containers', () => {
   assert.match(rule('canvas#wf'), /width:\s*100%/);
   assert.match(rule('canvas#wf'), /max-width:\s*100%/);

@@ -161,6 +161,17 @@ _SIGNAL_LINK_COLUMNS = (
     "sequence_gap_events", "sequence_missing_frames",
 )
 
+# Values match the fixed column order of signal_link_samples_receiver_scope.
+_SIGNAL_LINK_MIGRATION_INSERT = (
+    "INSERT INTO signal_link_samples_receiver_scope VALUES ("
+    "?,?,?,?,?,?,?,?,?,?,"  # 10
+    "?,?,?,?,?,?,?,?,?,?,"  # 20
+    "?,?,?,?,?,?,?,?,?,?,"  # 30
+    "?,?,?,?,?,?,?,?,?,?,"  # 40
+    "?,?,?,?,?,?,?,?,?,?,"  # 50
+    "?,?,?)"
+)
+
 
 class Store:
     def __init__(self, path: str = "ravenscope.db", retention_days: float = 30.0):
@@ -334,50 +345,63 @@ class Store:
                     PRIMARY KEY (ts, link_id)
                 )
             """)
-            select = []
-            for name in _SIGNAL_LINK_COLUMNS:
-                if name in columns:
-                    select.append(name)
-                elif name == "attribution_level":
-                    select.append(
-                        "CASE WHEN bssid IS NULL THEN 'receiver' "
-                        "ELSE 'transmitter' END")
-                elif name == "protocol":
-                    select.append("''")
-                elif name == "node_id":
-                    select.append("NULL")
-                elif name in ("access_point_name", "access_point_location"):
-                    select.append("''")
-                elif name in (
-                        "frequency_mhz", "rssi_dbm", "rssi_baseline_dbm",
-                        "rssi_deviation_db", "noise_floor_dbm",
-                        "log_amplitude_delta", "log_amplitude_delta_p10",
-                        "log_amplitude_delta_p90", "log_amplitude_delta_max",
-                        "shadow_history_frames",
-                        "shadow_log_amplitude_variance",
-                        "shadow_normalized_change",
-                        "shadow_phase_circular_variance",
-                        "shadow_phase_change_rms",
-                        "shadow_phase_valid_subcarriers",
-                        "calibration_noise_floor", "motion_delta_threshold",
-                        "motion_delta_saturation", "frequency_change_count",
-                        "ppdu_type", "frame_flags", "last_sequence_advance",
-                        "antennas", "subcarriers", "previous_antennas",
-                        "previous_subcarriers", "previous_frequency_mhz",
-                        "previous_ppdu_type", "previous_frame_flags",
-                        "comparison_shape_changed",
-                        "comparison_metadata_changed",
-                        "comparison_change_fields",
-                        "sequence_gap_events", "sequence_missing_frames"):
-                    select.append("NULL")
-                else:
-                    raise RuntimeError(
-                        f"signal history migration is missing {name}")
-            names = ",".join(_SIGNAL_LINK_COLUMNS)
-            self._conn.execute(
-                "INSERT INTO signal_link_samples_receiver_scope "
-                f"({names}) SELECT {','.join(select)} "
-                "FROM signal_link_samples")
+            source_names = tuple(row[1] for row in info)
+
+            def migrated_rows():
+                for row in self._conn.execute(
+                        "SELECT * FROM signal_link_samples"):
+                    source = dict(zip(source_names, row))
+                    values = []
+                    for name in _SIGNAL_LINK_COLUMNS:
+                        if name in columns:
+                            values.append(source[name])
+                        elif name == "attribution_level":
+                            values.append(
+                                "receiver" if source["bssid"] is None
+                                else "transmitter")
+                        elif name in (
+                                "protocol", "access_point_name",
+                                "access_point_location"):
+                            values.append("")
+                        elif name == "node_id":
+                            values.append(None)
+                        elif name in (
+                                "frequency_mhz", "rssi_dbm",
+                                "rssi_baseline_dbm", "rssi_deviation_db",
+                                "noise_floor_dbm", "log_amplitude_delta",
+                                "log_amplitude_delta_p10",
+                                "log_amplitude_delta_p90",
+                                "log_amplitude_delta_max",
+                                "shadow_history_frames",
+                                "shadow_log_amplitude_variance",
+                                "shadow_normalized_change",
+                                "shadow_phase_circular_variance",
+                                "shadow_phase_change_rms",
+                                "shadow_phase_valid_subcarriers",
+                                "calibration_noise_floor",
+                                "motion_delta_threshold",
+                                "motion_delta_saturation",
+                                "frequency_change_count", "ppdu_type",
+                                "frame_flags", "last_sequence_advance",
+                                "antennas", "subcarriers",
+                                "previous_antennas",
+                                "previous_subcarriers",
+                                "previous_frequency_mhz",
+                                "previous_ppdu_type",
+                                "previous_frame_flags",
+                                "comparison_shape_changed",
+                                "comparison_metadata_changed",
+                                "comparison_change_fields",
+                                "sequence_gap_events",
+                                "sequence_missing_frames"):
+                            values.append(None)
+                        else:
+                            raise RuntimeError(
+                                f"signal history migration is missing {name}")
+                    yield tuple(values)
+
+            self._conn.executemany(
+                _SIGNAL_LINK_MIGRATION_INSERT, migrated_rows())
             self._conn.execute("DROP TABLE signal_link_samples")
             self._conn.execute(
                 "ALTER TABLE signal_link_samples_receiver_scope "
@@ -1308,11 +1332,11 @@ class Store:
         diagnostics are deliberately excluded from this graph projection.
         """
         limit = min(1000, max(1, int(limit)))
-        placeholders = ",".join("?" for _ in _GRAPH_EVENT_KINDS)
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id,ts,kind,detail,receiver_id,technology FROM events "
-                f"WHERE ts >= ? AND ts <= ? AND kind IN ({placeholders}) "
+                "WHERE ts >= ? AND ts <= ? AND kind IN ("
+                "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ORDER BY ts ASC,id ASC LIMIT ?",
                 (float(start), float(end), *_GRAPH_EVENT_KINDS, limit),
             ).fetchall()
