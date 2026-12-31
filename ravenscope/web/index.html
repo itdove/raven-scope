@@ -177,8 +177,13 @@ body{
 .radio-link-matrix th,.radio-link-matrix td{min-width:0;padding:7px;
   border:1px solid var(--stroke);border-radius:9px;background:rgba(255,255,255,.025);
   text-align:left;vertical-align:top;overflow-wrap:anywhere}
-.radio-link-matrix th:first-child,.radio-link-matrix td:first-child{width:160px}
-.radio-link-matrix th:last-child,.radio-link-matrix td:last-child{width:230px}
+.radio-link-matrix th:first-child,.radio-link-matrix td:first-child{
+  width:190px;min-width:190px}
+.radio-link-matrix th:last-child,.radio-link-matrix td:last-child{
+  width:280px;min-width:280px}
+.radio-link-matrix th[data-radio-link-emitter-id],
+.radio-link-matrix td[data-radio-link-emitter-id]{
+  width:205px;min-width:205px}
 .radio-link-matrix th{color:var(--faint);font-weight:600}
 .radio-link-matrix caption{padding:2px 0 7px;color:var(--faint);
   text-align:left;font-size:9px}
@@ -206,7 +211,9 @@ body{
 .radio-link-bssid-details[open]>summary::after,
 .radio-link-tech-details[open]>summary::after,
 .radio-link-unassigned-details[open]>summary::after{content:'Collapse details'}
-.radio-link-bssid-name{display:block;overflow-wrap:anywhere}
+.radio-link-bssid-name{display:block;min-width:0;overflow-wrap:normal;
+  word-break:normal;hyphens:none}
+.radio-link-address-segment{white-space:nowrap}
 .radio-link-route-state{display:block;color:var(--teal);font:8px var(--mono);
   text-transform:uppercase}
 .radio-link-route-state.disabled,.radio-link-route-state.suspended,
@@ -1780,6 +1787,7 @@ const $ = s => document.querySelector(s);
 const mainTabs=['overview','signals','rooms','history','settings'];
 const settingsTabs=['detection','receivers','calibration','alarms','diagnostics'];
 const receiverViews=['receivers','emitters','radio-links'];
+let lastSnap = null;
 let activeSettingsTab='detection';
 let activeReceiverView='receivers';
 function activateReceiverView(name,focus=false){
@@ -1794,6 +1802,9 @@ function activateReceiverView(name,focus=false){
   });
   activeReceiverView=name;
   try{localStorage.setItem('ravenscope.activeReceiverView',name);}catch(_error){}
+  if(name==='radio-links'&&lastSnap){
+    renderRadioLinkMatrixWorkspace(lastSnap);
+  }
   if(focus)$(`#receiver-view-button-${name}`).focus();
 }
 function activateSettingsTab(name,focus=false){
@@ -1808,6 +1819,9 @@ function activateSettingsTab(name,focus=false){
   });
   activeSettingsTab=name;
   try{localStorage.setItem('ravenscope.activeSettingsTab',name);}catch(_error){}
+  if(name==='receivers'&&activeReceiverView==='radio-links'&&lastSnap){
+    renderRadioLinkMatrixWorkspace(lastSnap);
+  }
   if(focus)$(`#settings-tab-button-${name}`).focus();
 }
 function activateMainTab(name,focus=false){
@@ -1912,7 +1926,6 @@ const buf=new Array(N).fill(0);
 const zbuf=new Array(N).fill(0);
 const sampleTimes=new Array(N).fill(null);
 let head=0;
-let lastSnap = null;
 let historyMode=null,historyRequestId=0;
 let radarAngle = 0, rate = '—', tickTimes = [], calibTotal = 30;
 let calibrationWasActive = false, calibrationDurationKnown = false;
@@ -8098,6 +8111,56 @@ function radioLinkBssidDisplay(item){
     `SSID: ${ssid||'not reported'} · BSSID: ${bssid} · `+
     `channel: ${channelText}`;
 }
+const RADIO_LINK_MATRIX_RECEIVER_MIN_WIDTH=190;
+const RADIO_LINK_MATRIX_EMITTER_MIN_WIDTH=205;
+const RADIO_LINK_MATRIX_TECH_MIN_WIDTH=280;
+const RADIO_LINK_MATRIX_BORDER_SPACING=5;
+function radioLinkMatrixMinimumWidth(emitterCount){
+  const count=Math.max(0,Math.floor(Number(emitterCount)||0));
+  const columnWidth=RADIO_LINK_MATRIX_RECEIVER_MIN_WIDTH+
+    RADIO_LINK_MATRIX_TECH_MIN_WIDTH+
+    count*RADIO_LINK_MATRIX_EMITTER_MIN_WIDTH;
+  const spacing=(count+3)*RADIO_LINK_MATRIX_BORDER_SPACING;
+  return columnWidth+spacing;
+}
+function radioLinkMatrixLayoutForWidth(
+    availableWidth,emitterCount,viewportWidth=Infinity){
+  const width=Number(availableWidth);
+  return Number(viewportWidth)>=1200&&Number.isFinite(width)&&emitterCount>0&&
+    width>=radioLinkMatrixMinimumWidth(emitterCount)
+    ?'matrix':'list';
+}
+function radioLinkSetSummaryText(node,value){
+  const text=String(value??'');
+  node.textContent='';
+  const tokens=text.split(
+    /([0-9a-f]{2}(?::[0-9a-f]{2}){5,7})/gi);
+  tokens.forEach(token=>{
+    if(!token)return;
+    if(!/^[0-9a-f]{2}(?::[0-9a-f]{2}){5,7}$/i.test(token)){
+      const textNode=document.createElement('span');
+      textNode.textContent=token;
+      node.appendChild(textNode);
+      return;
+    }
+    let start=0;
+    for(let index=0;index<token.length;index++){
+      if(token[index]!==':')continue;
+      const addressPart=document.createElement('span');
+      addressPart.className='radio-link-address-segment';
+      addressPart.textContent=token.slice(start,index+1);
+      node.appendChild(addressPart);
+      node.appendChild(document.createElement('wbr'));
+      start=index+1;
+    }
+    if(start<token.length){
+      const addressPart=document.createElement('span');
+      addressPart.className='radio-link-address-segment';
+      addressPart.textContent=token.slice(start);
+      node.appendChild(addressPart);
+    }
+  });
+}
 function radioLinkReceiverSourceLabel(row,accessPoints){
   const receiver=row.receiver;
   if(receiver?.type!=='esp32_csi')return '';
@@ -8223,11 +8286,11 @@ function radioLinkUpdateRouteDetails(nodes,item,d,kind){
   const bssidText=item.measurement==='csi'
     ?'Receiver-level CSI'
     :radioLinkBssidDisplay(item);
-  nodes.name.textContent=kind==='csi'
+  radioLinkSetSummaryText(nodes.name,kind==='csi'
     ?`${item.receiver?.name||item.receiver?.id||'Receiver'} · `+
       `CSI · receiver-level${item.sourceBssid
         ?` · Wi-Fi context BSSID ${item.sourceBssid}; not per-frame attribution`:''}`
-    :bssidText;
+    :bssidText);
   const routeState=radioLinkRouteState(item);
   const measurement=radioLinkRelationshipMeasurementStatus(item);
   const relationship=radioLinkRelationshipLabel(item);
@@ -8301,6 +8364,7 @@ function radioLinkEnsureRouteDetails(container,items,d,kind,filters){
 function radioLinkCreateCell(parent,receiver,ap,kind){
   const cell=document.createElement(kind==='matrix'?'td':'section');
   cell.className=kind==='matrix'?'radio-link-matrix-cell':'radio-link-ap-card';
+  if(kind==='matrix')cell.dataset.radioLinkEmitterId=ap.id;
   const summary=document.createElement('div');
   summary.className='radio-link-cell-summary';
   const summaryText=document.createElement('span');
@@ -8663,18 +8727,6 @@ function renderRadioLinkMatrixWorkspace(d){
     radioLinkWorkspaceDom=radioLinkAddStructure(model);
     radioLinkWorkspaceStructureKey=structureKey;
   }
-  const width=typeof window!=='undefined'&&Number(window.innerWidth)>0
-    ?Number(window.innerWidth):0;
-  const maxColumns=Math.max(1,Math.floor((width-400)/240));
-  const currentEmitterCount=radioLinkViewState.scope==='configured'
-    ?model.accessPoints.length
-    :model.accessPoints.filter(ap=>model.receivers.some(row=>
-      (!radioLinkViewState.receiverId||
-        row.receiver.id===radioLinkViewState.receiverId)&&
-      row.apCells.some(cell=>cell.ap.id===ap.id&&
-        cell.bssids.some(item=>item.activeRelationship)))).length;
-  layout.dataset.layout=width>=1200&&model.accessPoints.length>0&&
-    currentEmitterCount<=maxColumns?'matrix':'list';
   if(!radioLinkResizeBound&&typeof window!=='undefined'&&
       typeof window.addEventListener==='function'){
     window.addEventListener('resize',()=>{
@@ -8744,16 +8796,38 @@ function renderRadioLinkMatrixWorkspace(d){
         !selectedReceiver;
     }
   });
+  const visibleMatrixEmitterIds=new Set();
   $('#radio-link-matrix-head').querySelectorAll(
     '[data-radio-link-emitter-id]').forEach(column=>{
-      column.hidden=!visibleEmitterIds.has(column.dataset.radioLinkEmitterId)||
-        !!filters.emitterId&&
-          column.dataset.radioLinkEmitterId!==filters.emitterId||
+      const emitterId=column.dataset.radioLinkEmitterId;
+      const hidden=!visibleEmitterIds.has(emitterId)||
+        !!filters.emitterId&&emitterId!==filters.emitterId||
         filters.technology==='csi';
-      column.classList.toggle(
-        'is-selected',!!filters.emitterId&&
-          column.dataset.radioLinkEmitterId===filters.emitterId);
+      column.hidden=hidden;
+      if(!hidden)visibleMatrixEmitterIds.add(emitterId);
+      column.classList.toggle('is-selected',
+        !!filters.emitterId&&emitterId===filters.emitterId);
     });
+  model.receivers.forEach(row=>{
+    row.apCells.forEach(item=>{
+      const matrixCell=radioLinkWorkspaceDom.matrixCells.get(item.key);
+      if(matrixCell){
+        matrixCell.node.hidden=matrixCell.node.hidden||
+          !visibleMatrixEmitterIds.has(item.ap.id);
+      }
+    });
+  });
+  const matrix=$('#radio-link-matrix');
+  const minimumWidth=radioLinkMatrixMinimumWidth(
+    visibleMatrixEmitterIds.size);
+  if(matrix)matrix.style.minWidth=visibleMatrixEmitterIds.size
+    ?`${minimumWidth}px`:'0px';
+  const measuredRect=layout.getBoundingClientRect?.();
+  const measuredWidth=Number(layout.clientWidth)||
+    Number(measuredRect?.width)||0;
+  layout.dataset.layout=radioLinkMatrixLayoutForWidth(
+    measuredWidth,visibleMatrixEmitterIds.size,
+    Number(window?.innerWidth)||0);
   const feedback=$('#radio-link-feedback');
   if(feedback){
     feedback.textContent=

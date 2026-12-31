@@ -1885,9 +1885,9 @@ Publication does not authorize deployment.
 
 ### Phase 3.2.5 — Control migration and redundancy removal
 
-**Status:** Implemented locally on `phase-3.2.5-control-migration`; pending
-isolated validation and user review. It is not accepted, deployed, or published.
-Phase 3.2.6 has not started.
+**Status:** Implemented and isolated-validated locally on
+`phase-3.2.5-control-migration`; pending user review. It is not accepted,
+deployed, or published. Phase 3.2.6 has not started.
 
 **Control ownership:** Receiver administration, RSSI/CSI measurement
 preferences, and CSI algorithm selection remain editable in Receivers. The
@@ -1913,18 +1913,34 @@ firmware, ADR-018, Home-Guardian, Phase 3.3, or production changes. Validation i
 limited to automated suites and synthetic local browser fixtures. The separate
 390px Settings `.tab-nav` horizontal-scroll follow-up is preserved.
 
+**Radio Links readability correction:** The fixed table had been stretched to
+`width: 100%` while `overflow-wrap: anywhere` permitted AP names and BSSIDs to
+break at arbitrary characters. It now uses 190px receiver, 205px per-emitter,
+and 280px receiver-technology minimums, and compares their total (including
+spacing) with the measured workspace width. At desktop widths, the grouped
+receiver → emitter list is used whenever all visible emitter columns cannot fit;
+tablet/mobile always use the list. BSSID text remains exact and can break only
+at colon separators, never inside an address segment.
+
 **Validation:** `python -m pytest -q` passed (279 tests, 55 subtests);
-`node --test tests/*.js` passed (127 tests); `python -m compileall -q
-ravenscope tests` and `git diff --check` passed. An isolated headless Firefox
-fixture used the production stylesheet and BSSID preference renderer with 10
-synthetic receivers and 3 BSSIDs at 320/375/390/768/1024/1280/1440px. Each
-width rendered 30 unique receiver/BSSID controls with zero page/content
-overflow, zero controls outside the viewport, and zero JavaScript fixture
-errors. Receiver-to-BSSID writes were stubbed; navigation and authorized write
-failure behavior were covered by mocked automated tests. Screenshots are stored
-locally at `/tmp/opencode/phase325-firefox/control-radio-links-<width>.png`
-and are not publication artifacts. This is synthetic UI validation, not live
-device/topology/settings validation. No live or production write was performed.
+`node --test tests/*.js` passed (129 tests); `python -m compileall -q
+ravenscope tests` and `git diff --check` passed. Focused tests cover many
+emitters at 1280/1440px, measured matrix/list fallback, exact BSSID rendering
+and separator breaks, readable receiver-level technology width, 390px ESP32
+relationships, Linux multi-link presentation, and overflow.
+
+An isolated headless Firefox fixture used the production Radio links CSS and
+matrix sizing/BSSID formatting helpers with 10 synthetic receivers and four
+emitters. It selected the grouped list at 320/375/390/768/1024/1280px and the
+matrix at 1440px (1352px measured width, 1325px minimum for four emitter
+columns). A 10-emitter test fell back to the grouped list at both 1280 and
+1440px. All seven widths had no page overflow, clipped BSSID summaries,
+character-wrapped address segments, overlapping matrix cells, or fixture
+errors. Screenshots:
+`/tmp/opencode/phase325-firefox/radio-links-readable-{320,375,390,768,1024,1280,1440}.png`.
+These are synthetic local screenshots, not live-system validation. No live or
+production write was performed. Manual review remains pending; this work is
+not accepted, deployed, published, or pushed.
 
 **Manual review checklist (not yet run):**
 
@@ -1933,7 +1949,7 @@ device/topology/settings validation. No live or production write was performed.
 | Settings → Receivers → receiver card | Inspect receiver administration, each supported RSSI/CSI preference, CSI algorithm, technical details, and identity reconciliation when available. | Each setting has one control in Receivers; technical details and actions remain visible without duplicating Radio links controls. | A control is missing/duplicated, unsupported capabilities become actionable, or identity reconciliation is lost. |
 | Receivers → technical details → BSSID/link navigation | Open receiver-specific BSSID and sensing-link preferences. | Radio links opens, expands canonical preferences, and focuses the matching receiver/BSSID or sensing-link control. | Navigation focuses the wrong route or creates an editable copy in Receivers. |
 | Emitters → BSSID route details | Inspect multiple receiver routes, statuses, and the preference navigation action. | AP administration remains here; each route's receiver/status facts remain visible; preference navigation reaches the canonical Radio links control. | A receiver/BSSID toggle is editable in Emitters or route status/identity is lost. |
-| Radio links at 320/375/390/768/1024/1280/1440px | Inspect the responsive matrix/list and canonical preference section; open a route and follow its BSSID/link navigation. | Exactly one receiver/BSSID checkbox is rendered in the canonical preference list, receiver-specific state is preserved, and no page/content overflow is introduced. | Responsive DOM duplicates the editable preference, receiver identity is wrong, or a control is clipped/inaccessible. |
+| Radio links at 320/375/390/768/1024/1280/1440px | Inspect matrix/list choice with many emitters; open route details and follow canonical BSSID/link navigation. | Matrix appears only when all visible columns fit their readable minima; otherwise use the grouped receiver → emitter list. Full BSSIDs do not wrap character-by-character or clip; no page overflow occurs; the canonical checkbox remains unique and receiver-specific. | A narrow matrix is squeezed into the viewport, a BSSID clips or wraps by character, a duplicate control appears, or receiver identity is wrong. |
 | Settings → Calibration | Inspect pair/global recalibration and calibration statuses; enable the troubleshooting filter. Do not submit a recalibration. | Calibration actions and pair statuses are available in Calibration; the filter can show both technologies without changing configuration. | A calibration action remains in Receivers/Radio links, or filtering writes settings. |
 | Mocked control writes | Exercise receiver admin, measurement/algorithm, sensing-link, BSSID, AP-admin, and identity-reconciliation paths; inject an API failure. | Existing authorization, pending state, error visibility, and independent write payloads remain intact; no real endpoint is written. | A mock is bypassed, another setting changes, or errors/pending indicators disappear. |
 

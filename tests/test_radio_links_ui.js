@@ -627,6 +627,7 @@ function makeEnvironment(data = snapshot(), width = 1280) {
   ids.forEach(id => elements.set(`#${id}`, document.createElement(
     id === 'radio-link-matrix' ? 'table' :
       id.includes('filter-') ? 'select' : 'div')));
+  elements.get('#radio-link-matrix-layout').clientWidth=width-100;
   elements.get('#radio-link-matrix').append(
     elements.get('#radio-link-matrix-head'),
     elements.get('#radio-link-matrix-body'));
@@ -689,6 +690,9 @@ test('route details navigate to the canonical BSSID preference without an inline
   assert.equal(nodes.bssidControl.textContent, 'Edit BSSID preference');
   assert.equal(nodes.bssidControl.hidden, false);
   assert.equal(nodes.details.querySelectorAll('input').length, 0);
+  assert.equal(nodes.name.textContent,
+    context.radioLinkBssidDisplay(item));
+  assert.equal(nodes.name.querySelectorAll('wbr').length, 5);
   nodes.bssidControl.dispatch('click');
   assert.deepEqual(writes, [[
     'bssid-navigation', 'receiver-a', item.bssid,
@@ -990,6 +994,16 @@ test('Linux receiver keeps multiple fresh configured RSSI/BSSID relationships ac
   assert.match(routes.find(item=>item.textContent.includes(bssids.oneA))
     .textContent,/Example Radio A · 02:00:00:00:00:01/);
   assert.doesNotMatch(routes[0].textContent,/SSID: not reported/);
+  context.window.innerWidth=390;
+  elements.get('#radio-link-matrix-layout').clientWidth=340;
+  context.renderRadioLinkMatrixWorkspace(data);
+  assert.equal(elements.get('#radio-link-matrix-layout').dataset.layout,'list');
+  const mobileRoutes=collectDetails(elements.get('#radio-link-list-view'))
+    .filter(item=>item.className==='radio-link-bssid-details'&&
+      item.dataset.radioLinkDetailKey.startsWith('["receiver-a"'));
+  assert.equal(mobileRoutes.length,2);
+  assert.ok(mobileRoutes.some(item=>item.textContent.includes(bssids.oneA)));
+  assert.ok(mobileRoutes.some(item=>item.textContent.includes(bssids.oneB)));
 });
 
 test('CSI source-gate suspension stays receiver-level and reports its gate reason', () => {
@@ -1169,11 +1183,13 @@ test('responsive layout uses the matrix on wide screens and list cards below des
   const layout = elements.get('#radio-link-matrix-layout');
   for (const width of [1280, 1440]) {
     context.window.innerWidth = width;
+    layout.clientWidth = width - 100;
     context.renderRadioLinkMatrixWorkspace(context.lastSnap);
     assert.equal(layout.dataset.layout, 'matrix', `${width}px`);
   }
   for (const width of [1024, 768, 390, 375, 320]) {
     context.window.innerWidth = width;
+    layout.clientWidth = width - 100;
     context.renderRadioLinkMatrixWorkspace(context.lastSnap);
     assert.equal(layout.dataset.layout, 'list', `${width}px`);
   }
@@ -1188,14 +1204,17 @@ test('responsive layout uses the matrix on wide screens and list cards below des
     bssids: [],
   });
   context.window.innerWidth = 1280;
+  layout.clientWidth = 1180;
   context.lastSnap = fourEmitterSnapshot;
   context.renderRadioLinkMatrixWorkspace(fourEmitterSnapshot);
   assert.equal(layout.dataset.layout, 'list',
-    '1280px falls back when four AP columns cannot fit');
+    'four readable emitter columns do not fit the measured 1280px workspace');
   context.window.innerWidth = 1440;
+  layout.clientWidth = 1340;
   context.renderRadioLinkMatrixWorkspace(fourEmitterSnapshot);
   assert.equal(layout.dataset.layout, 'matrix',
-    '1440px fits four AP columns');
+    '1440px has enough measured space for four minimum-width emitter columns');
+  assert.equal(elements.get('#radio-link-matrix').style.minWidth,'1325px');
   const manyEmitters = snapshot();
   for (let index = 0; index < 7; index++) {
     manyEmitters.access_points.push({
@@ -1205,10 +1224,39 @@ test('responsive layout uses the matrix on wide screens and list cards below des
       bssids: [],
     });
   }
-  context.window.innerWidth = 1440;
   context.lastSnap = manyEmitters;
-  context.renderRadioLinkMatrixWorkspace(manyEmitters);
-  assert.equal(layout.dataset.layout, 'list');
+  for(const width of [1280,1440]){
+    context.window.innerWidth=width;
+    layout.clientWidth=width-100;
+    context.renderRadioLinkMatrixWorkspace(manyEmitters);
+    assert.equal(layout.dataset.layout,'list',
+      `${manyEmitters.access_points.length} emitter columns at ${width}px`);
+  }
+});
+
+test('matrix fallback is based on measured workspace width, not viewport guesses', () => {
+  const {context,elements}=makeEnvironment(snapshot(),1440);
+  const layout=elements.get('#radio-link-matrix-layout');
+  context.renderRadioLinkMatrixWorkspace(context.lastSnap);
+  const scope=elements.get('#radio-link-filter-scope');
+  scope.value='configured';
+  scope.dispatch('change');
+  context.lastSnap.access_points.push({
+    id:'fourth-emitter',
+    name:'Fourth emitter',
+    administrative_enabled:true,
+    bssids:[],
+  });
+  layout.clientWidth=1324;
+  context.renderRadioLinkMatrixWorkspace(context.lastSnap);
+  assert.equal(layout.dataset.layout,'list');
+  layout.clientWidth=1325;
+  context.renderRadioLinkMatrixWorkspace(context.lastSnap);
+  assert.equal(layout.dataset.layout,'matrix');
+  assert.equal(context.radioLinkMatrixMinimumWidth(3),1115);
+  assert.equal(context.radioLinkMatrixLayoutForWidth(1114,3),'list');
+  assert.equal(context.radioLinkMatrixLayoutForWidth(1115,3),'matrix');
+  assert.equal(context.radioLinkMatrixLayoutForWidth(1400,1,1024),'list');
 });
 
 test('presentation filters never call configuration APIs', () => {
@@ -1312,11 +1360,12 @@ test('native summaries and the single receiver/emitter filter controls are keybo
   assert.match(html, /\.radio-link-list-view summary:focus-visible/);
 });
 
-test('responsive radio-link names and BSSIDs wrap without hidden overflow containers', () => {
+test('BSSID text stays exact and address wrapping is offered only after colons', () => {
   assert.match(html, /class="radio-link-matrix"/);
   assert.match(html, /class="radio-link-list-view"/);
-  assert.match(html, /\.radio-link-matrix th,\.radio-link-matrix td/);
-  assert.match(html, /overflow-wrap:anywhere/);
+  assert.match(html, /\.radio-link-bssid-name\{[^}]*overflow-wrap:normal/);
+  assert.match(html, /\.radio-link-address-segment\{white-space:nowrap\}/);
+  assert.match(html, /document\.createElement\('wbr'\)/);
   assert.doesNotMatch(html, /\.radio-link-matrix-wrap\{[^}]*overflow-x:auto/);
   assert.match(html, /CSI is receiver-level and is not placed in this AP\/BSSID cell/);
 });
