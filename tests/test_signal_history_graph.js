@@ -1270,7 +1270,7 @@ test('BSSID aggregate reports partial per-receiver coverage from canonical route
   assert.equal(inventory[0].enabledRouteCount, 2);
   assert.equal(
     context.bssidAggregateLabel(inventory[0]),
-    'Observed by 1 of 2 enabled receiver routes');
+    'Fresh on 1 of 2 enabled routes');
   assert.deepEqual(
     Array.from(inventory[0].routes, route => route.policy.receiver_name),
     ['Receiver One', 'Receiver Two']);

@@ -6939,7 +6939,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn(".ev.transition .k", html)
                 self.assertIn("loadHistory(true)", html)
                 self.assertIn("loadHistory(false)", html)
-                self.assertIn("ap-band-group", html)
+                self.assertIn(".emitter-card-grid", html)
+                self.assertIn("bssid-details", html)
                 self.assertIn("AP installation location", html)
                 self.assertIn("Movement location is not estimated", html)
                 self.assertIn(
@@ -6966,7 +6967,11 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn('id="control-password" type="password"', html)
                 self.assertIn('id="control-password-eye"', html)
                 self.assertIn("Incorrect password. Please try again.", html)
-                self.assertIn("RSSI emitter routes", html)
+                self.assertIn("Configured emitters", html)
+                self.assertIn("Open receiver BSSID control", html)
+                self.assertIn(
+                    "Receiver-level ESP32 measurements · separate from emitter routes",
+                    html)
                 for tab in (
                         "overview", "signals", "rooms", "history", "settings"):
                     self.assertIn(f'id="tab-button-{tab}"', html)
@@ -7033,7 +7038,11 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("CSI motion score:", html)
                 self.assertIn("not-seen", html)
                 self.assertIn("sensing_routes", html)
-                self.assertIn("Observed by", html)
+                self.assertIn(
+                    "observedRoutes:enabledRoutes.filter", html)
+                self.assertIn(
+                    "freshRoutes:enabledRoutes.filter", html)
+                self.assertNotIn("Observed by", html)
                 self.assertIn("No sample observed", html)
                 self.assertNotIn("not-reachable", html)
                 self.assertNotIn("everCalibrated", html)
@@ -7077,7 +7086,8 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("'CSI quality'", html)
                 self.assertIn("function csiOnChannelCandidates", html)
                 self.assertIn("Candidate only: channel matching", html)
-                self.assertIn("shown independently from motion.", html)
+                self.assertIn(
+                    "CSI stays receiver-level and is not assigned", html)
                 self.assertIn("showAlarmSettings", html)
                 self.assertIn(
                     ">Alarms &amp; Integrations</button>", html)
@@ -7155,7 +7165,7 @@ class ServerAndDashboardTests(unittest.TestCase):
                 self.assertIn("sensor-measurement-panel", html)
                 self.assertIn("saveBssidEnabled", html)
                 self.assertIn("postControlledJson", html)
-                self.assertIn("renderMeasurements", html)
+                self.assertIn("renderReceiverMeasurementPanel", html)
                 self.assertIn("fetchControlled('/api/sensing-link'", html)
                 self.assertIn('id="sensing-mode-select"', html)
                 self.assertIn("fetchControlled('/api/recalibrate'", html)

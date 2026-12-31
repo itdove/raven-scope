@@ -23,9 +23,6 @@ const routeStatusSource = between(
 const receiverLevelSource = between(
   'function renderReceiverLevelCsiMeasurements(',
   'function createBssidGauge(');
-const measurementRenderSource = between(
-  'function renderMeasurements(',
-  'async function requestPairRecalibration(');
 
 const bssidStatusText = {
   fresh: 'Fresh',
@@ -165,7 +162,8 @@ function renderReceiverSnapshot(snapshot) {
   vm.runInContext(routeStatusSource, context);
   vm.runInContext(receiverLevelSource, context);
   context.renderReceiverLevelCsiMeasurements(panel, snapshot);
-  const row = panel.children[0].children[1];
+  const row = panel.children[0].children.find(child =>
+    child.className === 'bssid-row');
   return {
     label: row.children[0].children[0].textContent,
     source: row.children[0].children[1].textContent,
@@ -272,78 +270,12 @@ test('receiver row selects the RSSI route for its effective monitored source', (
   assert.match(rendered.statuses[0], /^RSSI: Fresh/);
 });
 
-test('emitter route rows retain each receiver and measurement status', () => {
-  const list = element();
-  const context = {
-    bssidStatusText,
-    document: {createElement: element},
-    $: selector => selector === '#measurement-list' ? list : element(),
-    monitoringTechnologies: () => ['rssi', 'csi'],
-    configuredBssidInventory: () => [{
-      label: 'Example AP D',
-      bssid: sourceBssid,
-      routes: [{
-        policy: {
-          receiver: 'Linux receiver',
-          receiver_name: 'Linux receiver',
-          measurement: 'rssi',
-        },
-        status: 'fresh',
-      }, {
-        policy: {
-          receiver: 'example-receiver',
-          receiver_name: 'Example receiver',
-          measurement: 'rssi',
-        },
-        status: 'stale',
-      }],
-    }],
-    frequencyDescription: () => 'ch 6',
-    renderReceiverPanels() {},
-  };
-  vm.createContext(context);
-  vm.runInContext(measurementRenderSource, context);
-  context.renderMeasurements({
-    sensing_routes: [{
-      link_id: 'example-receiver-csi',
-      receiver_id: 'example-receiver',
-      receiver_name: 'Example receiver',
-      measurement: 'csi',
-      bssid: null,
-      status: 'fresh',
-      calibration_status: 'ready',
-      communication_status: 'communicating',
-    }],
-    sensing_links: [{
-      id: 'example-receiver-csi',
-      receiver: 'example-receiver',
-      node_id: 42,
-      measurement: 'csi',
-    }],
-    sensing_measurements: [{
-      receiver_id: 'example-receiver',
-      signal_type: 'csi',
-      value: 0.2,
-      frequency_mhz: 2437,
-    }],
-    sensor_health: {},
-    calibration_paths: [],
-  });
-
-  assert.equal(list.children.length, 3);
-  assert.equal(list.children[0].children[0].textContent,
-    'Example AP D · RSSI');
-  assert.equal(list.children[0].children[0].children[0].textContent,
-    'Linux receiver → ' + sourceBssid);
-  assert.equal(list.children[0].children[1].textContent, 'Fresh');
-  assert.equal(list.children[1].children[0].children[0].textContent,
-    'Example receiver → ' + sourceBssid);
-  assert.equal(list.children[1].children[1].textContent, 'Stale');
-  assert.equal(list.children[2].children[0].textContent,
-    'Example receiver · CSI · receiver-level');
-  assert.equal(list.children[2].children[1].textContent, 'Fresh');
-});
-
 test('served frontend has no measurement-based Not reachable label', () => {
   assert.doesNotMatch(html, /not reachable/i);
+});
+
+test('emitter routes no longer have a duplicate flat route list', () => {
+  assert.doesNotMatch(html, /id="measurement-list"/);
+  assert.match(html, /className='bssid-details'/);
+  assert.match(html, /Receiver-level ESP32 measurements · separate from emitter routes/);
 });

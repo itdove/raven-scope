@@ -6,8 +6,13 @@ investigated, and closed on 2026-12-30. The user found no need for further
 corrective implementation. The action-based fixture checklist below was not
 run against production. Phase 3.2.2 (navigation and common receiver cards) was
 implemented, controlled-local verified, and user-accepted on 2026-12-30.
-Phases 3.2.3–3.2.6 and Phases 3.3–3.4 have not started. See the acceptance and
-validation record in [`ui-ux-roadmap.md`](ui-ux-roadmap.md).
+Phase 3.2.3 (emitter cards and BSSID details) was user-accepted on 2026-12-30
+after automated and isolated Firefox checks. It is not deployed. The accepted
+scope has no emitter-card content overflow at 390px; the existing Settings
+`.tab-nav` may scroll horizontally and is a separate follow-up, not a blocker
+or a change in this phase. Phases 3.2.4–3.2.6 and Phases 3.3–3.4 have not
+started. See the acceptance and validation record in
+[`ui-ux-roadmap.md`](ui-ux-roadmap.md).
 
 **Scope:** Reorganize information inside **Settings → Receivers & Emitters**
 and make the smallest backend/API additions needed for independent receiver
@@ -693,16 +698,54 @@ Implemented the approved local tabs with Receivers default and persisted
 selection. Common Linux/ESP32 receiver cards keep disabled and zero-link
 receivers visible. Telemetry refresh preserves card identity/order, disclosure
 expansion, active edits, and keyboard focus while using the existing autosave
-controls. User acceptance and validation are recorded in the roadmap. Phase
-3.2.3 remains unstarted.
+controls. User acceptance and validation are recorded in the roadmap.
 
 ### 3.2.3 — Emitter cards and BSSID details
 
-Build one AP card per configured emitter, including AP admin state, monitoring
-coverage, receiver availability, and freshness as distinct facts. Add
-expandable BSSID details and links to canonical route controls. Test enabled
-APs with zero routes and disabled APs with retained route preferences. Stop for
-review before 3.2.4.
+Implemented locally. Emitters use one compact card per configured AP, including
+configured APs with zero routes. AP administration, BSSID route coverage,
+receiver availability/communication, and measurement freshness remain distinct.
+Each BSSID expands to receiver-specific route details, including retained route
+preferences when its AP is disabled. Route-control links lead to the existing
+canonical receiver preference; no duplicate editable BSSID control was added,
+and the duplicate flat emitter route list was removed. Expanded details and
+focused AP controls survive telemetry refresh.
+
+Receiver-level ESP32 CSI remains outside AP cards and is not assigned to an AP
+using source or channel context. Receiver-level CSI-gap and per-BSSID
+RSSI-provenance investigations remain separate follow-ups and are out of scope
+here.
+
+Review correction: each BSSID summary now visibly advertises its native
+expand/collapse disclosure and shows configured, preference-permitted, effective
+enabled, observed, fresh, and no-sample route counts separately. Expanded route
+rows show eligibility, contribution, gate state, and source-attribution context;
+receiver-level CSI is explicitly not attributed to the BSSID. Configured
+band/channel and available frequency are visible beside a friendly BSSID label.
+The counts use live `/api/state` route/sample fields, not signal-history data:
+configured is one route fact per receiver/BSSID; preference-permitted requires
+the measurement, sensing-link, and BSSID preference gates on; effective-enabled
+uses `effective_enabled`; observed requires a matching sample record on an
+effective-enabled route; fresh uses the route's `fresh` status; eligible and
+contributing use their separate route API flags. Hybrid mode does not make a
+missing RSSI/CSI sample fresh.
+
+A synthetic route pattern showed one fresh Linux Wi-Fi RSSI route and no sample
+on two ESP32 RSSI routes; all three were configured, preference-permitted, and
+effectively enabled, with all three eligible and only the sampled route
+contributing. This is a UI behavior example, not an assertion about a live
+AP/BSSID. No backend or sensing-model changes were made.
+
+Validation passed: 276 Python tests and 52 subtests, 95 JavaScript tests,
+`python -m compileall -q ravenscope`, and `git diff --check`. An isolated
+headless Firefox fixture at 320, 375, 390, 768, 1024, 1280, and 1440 px reported
+no page-level or emitter-card content overflow, independently toggled and
+retained multiple BSSID disclosures in order, preserved focus, and verified the
+one-fresh-of-three route pattern and receiver-level CSI separation.
+Configuration writes were mocked; no live settings were changed. The user
+accepted the emitter-card scope
+on 2026-12-30; this phase is not deployed. The existing `.tab-nav` horizontal
+scroll at 390px is recorded as a separate follow-up. Stop before 3.2.4.
 
 ### 3.2.4 — Radio-link matrix and responsive list
 
@@ -838,6 +881,17 @@ future fixture checks.
 | Radio-link fixture, unknown/unfiltered/stale CSI metadata | Remove/age `effective_filter_mac`; inspect CSI status and source label. | No AP identity is inferred; unknown scope is explicit. A last verified disabled effective source stays suspended through stale/transition until a fresh resolution. | UI claims a specific AP source or resumes a verified disabled source before fresh resolution. |
 | Calibration and History | Record fixture calibration/history, toggle receiver/AP administration off/on, then open Calibration and historical graph. | Records remain present; compatible saved calibration is reused after gates reopen; historical series remains selectable; no reset is triggered. | Record deletion, implicit recalibration, or lost historical series. |
 | Overview radar | Disable an AP with fixture live readings, then inspect radar and Settings. | It is absent from current live-emitter targets but remains visible in Settings as administratively disabled; it is not called unreachable. | Disabled AP continues as live radar target or disappears from Settings. |
+
+## 9.2. Phase 3.2.3 action-based manual acceptance
+
+Run these deterministic checks against an isolated fixture or staging snapshot.
+Do not change production settings, topology, calibration, or history.
+
+| Where | Action | Expected visible result | Failure condition |
+|---|---|---|---|
+| **Settings → Receivers & Emitters → Emitters → AP with multiple BSSIDs** | Tap one BSSID summary, tap a second summary, then allow a telemetry refresh. | Each summary has an obvious expand/collapse cue; each disclosure toggles independently; open state and focus survive refresh. Band/channel and available frequency remain visible while collapsed. | No visible disclosure cue, all details are permanently expanded, one click opens multiple BSSIDs, or refresh closes an open disclosure/loses focus. |
+| **Same AP card → one BSSID with three deterministic receiver routes** | Use fixture A: one sampled/fresh route and two no-sample routes. Expand the BSSID; then refresh with fixture B: two sampled/fresh routes and one no-sample route. | Fixture A shows **3 configured · 3 permitted · 3 enabled · 1 observed · 1 fresh · 2 no sample** and **Fresh on 1 of 3 enabled routes**. Fixture B shows **3 configured · 3 permitted · 3 enabled · 2 observed · 2 fresh · 1 no sample** and **Fresh on 2 of 3 enabled routes**. Per-route eligibility, contribution, communication, gate, and source facts remain separate. | Any count disagrees with the listed receiver routes, no-sample appears observed/fresh, or an aggregate obscures a receiver's status. |
+| **Detection → Hybrid, then Settings → Receivers & Emitters → Emitters** | Load a read-only snapshot with one fresh Linux Wi-Fi RSSI sample, ESP32 RSSI routes with no sample for the displayed BSSID, and separate receiver-level CSI rows. | The Linux Wi-Fi route is fresh only for its actual fresh sample; ESP32 routes remain no-sample for that BSSID. Hybrid does not promote missing measurements. CSI stays receiver-level and is not assigned to the BSSID by source filter/channel context. | Hybrid alone makes a route fresh, an API-fresh sample is shown as no-sample, or receiver-level CSI is presented as per-BSSID data. |
 
 ## 10. Approved decisions and implementation gate
 
