@@ -11,8 +11,8 @@ after automated and isolated Firefox checks. It is not deployed. The accepted
 scope has no emitter-card content overflow at 390px; the existing Settings
 `.tab-nav` may scroll horizontally and is a separate follow-up, not a blocker
 or a change in this phase. Phase 3.2.4 is published and not deployed. Phase
-3.2.5 was reviewed and user-accepted on 2026-12-31; publication is pending and
-it is not deployed. Phases 3.2.6 and 3.3–3.4 have not started. See the
+3.2.5 was reviewed and user-accepted on 2026-12-31, then published via merged
+PR #11; it is not deployed. Phases 3.2.6 and 3.3–3.4 have not started. See the
 acceptance and validation record in
 [`ui-ux-roadmap.md`](ui-ux-roadmap.md).
 
@@ -828,7 +828,9 @@ Publication does not authorize deployment.
 
 **Status:** Implemented and isolated-validated locally on
 `phase-3.2.5-control-migration`; reviewed and user-accepted on 2026-12-31.
-Publication is pending. It is not deployed. Phase 3.2.6 has not started.
+Published via merged [PR #11](https://github.com/itdove/raven-scope/pull/11);
+merge commit `934a174a6a10ea081a2649d1725cb198204b0d8e`. It is not deployed.
+Phase 3.2.6 has not started.
 
 **Canonical owners**
 
