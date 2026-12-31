@@ -1793,6 +1793,11 @@ receiver-level CSI-gap and per-BSSID RSSI-provenance investigations remain
 separate follow-ups and were not investigated in this phase. Deployment remains
 pending.
 
+**Publication record:** The sanitized snapshot is in
+[PR #8](https://github.com/itdove/raven-scope/pull/8), targeting
+`itdove/raven-scope:main`. GitHub's PR state and resulting merge commit are the
+canonical merge record. This publication does not authorize deployment.
+
 ### Phase 3.3 — Multi-receiver radar
 
 **Status:** Roadmap only; not started.
