@@ -1802,8 +1802,8 @@ canonical merge record. This publication does not authorize deployment.
 
 #### Phase 3.2.4 — Radio-link matrix and responsive list
 
-**Status:** Accepted locally on `phase-3.2.4-radio-link-matrix`; publication is
-pending. It is not deployed. Phase 3.2.5 remains unstarted.
+**Status:** Published via merged [PR #9](https://github.com/itdove/raven-scope/pull/9);
+it is not deployed. Phase 3.2.5 remains unstarted.
 
 **Implemented scope:** Radio links show a receiver-by-emitter matrix on wide
 screens and a grouped receiver/AP list on tablet and mobile, with a responsive
@@ -1860,15 +1860,15 @@ B104/B310/B608 now have zero findings; the 51 pre-existing findings in other
 categories are unchanged.
 
 **Limitations:** This is a synthetic, read-only browser fixture, not a live
-hardware, device, topology, or settings validation. Manual review and
-acceptance remain outstanding. The pre-existing Settings `.tab-nav`
-horizontal-scroll behavior at 390 px remains a separate follow-up and was not
-changed here.
+hardware, device, topology, or settings validation. The manual checklist below
+was not run. The pre-existing Settings `.tab-nav` horizontal-scroll behavior at
+390 px remains a separate follow-up and was not changed here.
 
 **Publication record:** The sanitized snapshot is in
 [PR #9](https://github.com/itdove/raven-scope/pull/9), targeting
-`itdove/raven-scope:main`. GitHub's PR state and resulting merge commit are the
-canonical publication record. Publication does not authorize deployment.
+`itdove/raven-scope:main`. It merged on 2026-12-31 as
+[`fb4dd65`](https://github.com/itdove/raven-scope/commit/fb4dd65b22e261d98a30e483996730553115932b).
+Publication does not authorize deployment.
 
 **Manual review checklist (not yet run):**
 
